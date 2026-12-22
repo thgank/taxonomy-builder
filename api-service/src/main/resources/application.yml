@@ -2,6 +2,9 @@ server:
   port: 8080
 
 spring:
+  config:
+    import: optional:file:../.env[.properties]
+
   application:
     name: taxonomy-api
 
@@ -43,7 +46,7 @@ spring:
 app:
   api-key: ${API_KEY:dev-api-key-change-me}
   storage:
-    path: ${STORAGE_PATH:./data/uploads}
+    path: ${STORAGE_PATH:${user.dir}/../data/uploads}
   allowed-mime-types:
     - application/pdf
     - application/vnd.openxmlformats-officedocument.wordprocessingml.document
