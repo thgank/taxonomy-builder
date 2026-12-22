@@ -33,7 +33,8 @@ Every edge now comes from the documents or from the term itself. Nothing is adde
    noun phrases, so they never cut a term in half. A longer term goes under the shorter one with the same head:
    `neural network` under `network`. Each pattern edge keeps the sentence it was found in. Its score is the share of
    right pairs measured for the pattern, raised when several documents agree.
-5. **Shape**. Duplicates, cycles, edges implied by a longer path and levels below `max_depth` are removed once, at the end.
+5. **Shape**. Duplicates, cycles and levels below `max_depth` are removed once, at the end. So is an edge implied by a
+   longer path, unless that path has a less reliable step.
 
 The same files with the same parameters give the same terms and edges. Documents are read in the order of their names,
 not of their random ids; checked with three runs on each of three corpora, with new ids and hash seeds every time.
