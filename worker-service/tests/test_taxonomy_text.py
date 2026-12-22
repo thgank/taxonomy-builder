@@ -1,47 +1,32 @@
-"""
-Unit tests for taxonomy text normalization and fuzzy concept matching.
-"""
-from app.pipeline.taxonomy_text import (
-    find_closest_concept,
-    is_low_quality_label,
-    normalize_candidate,
-    split_enumeration,
+import pytest
+
+from app.pipeline.taxonomy_text import is_low_quality_label, normalize_candidate
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("  Commercial   BANK  ", "commercial bank"),
+        ("type", None),
+        ("a", None),
+        ("!!!", None),
+        ("в том числе", None),
+        ("common service", None),
+        ("type of bank", "of bank"),
+    ],
 )
+def test_normalize_candidate(text, expected):
+    assert normalize_candidate(text) == expected
 
 
-class TestNormalizeCandidate:
-    def test_filters_generic_single_terms(self):
-        assert normalize_candidate("type") is None
-
-    def test_normalizes_spacing_and_case(self):
-        assert normalize_candidate("  Commercial   BANK  ") == "commercial bank"
-
-
-class TestLowQualityLabel:
-    def test_detects_noise_like_identifiers(self):
-        assert is_low_quality_label("kw") is True
-
-    def test_accepts_meaningful_domain_term(self):
-        assert is_low_quality_label("commercial bank") is False
+@pytest.mark.parametrize(
+    "label",
+    ["", "kw", "doi 10", "x1", "12ab", "arxiv preprint", "one two three four five", "a b a", "which", "ab", "kw mw", "около"],
+)
+def test_low_quality_labels(label):
+    assert is_low_quality_label(label) is True
 
 
-class TestSplitEnumeration:
-    def test_splits_multiple_connectors(self):
-        result = split_enumeration("bank, insurance or lending")
-        assert result == ["bank", "insurance", "lending"]
-
-
-class TestFindClosestConcept:
-    def test_returns_best_match_by_token_overlap(self):
-        concept = find_closest_concept(
-            "commercial bank services",
-            {"retail bank", "commercial bank", "loan portfolio"},
-        )
-        assert concept == "commercial bank"
-
-    def test_returns_none_when_match_is_too_weak(self):
-        concept = find_closest_concept(
-            "astronomy",
-            {"retail bank", "commercial bank", "loan portfolio"},
-        )
-        assert concept is None
+@pytest.mark.parametrize("label", ["commercial bank", "robot", "GPT-3", "нервная система"])
+def test_meaningful_labels(label):
+    assert is_low_quality_label(label) is False

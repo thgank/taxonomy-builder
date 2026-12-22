@@ -1,196 +1,125 @@
+"""
+Which candidates become concepts.
+
+A term is worth keeping when it is spread over the collection, when its mentions gather in some
+documents instead of being everywhere (residual IDF), and when it is linked to other kept terms:
+a class with members in the text is what a taxonomy is made of.
+"""
 from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
+from collections.abc import Iterable
+from statistics import median
 
-from app.config import config
-from app.db import DocumentChunk
-from app.pipeline.term_extraction_cleaning import compile_term_pattern
-from app.pipeline.term_extraction_constants import BAD_SINGLE_TOKENS, GENERIC_TERMS, STOPWORDS, TOKEN_RE
+import numpy as np
+
+from app.pipeline.term_extraction_constants import LIGHT_NOUNS
+from app.pipeline.term_extraction_methods import Key, Term, TermIndex
+
+SMALL_COLLECTION = 10  # with fewer documents their chunks are counted instead
+LEAST_DISTINCT = 0.01  # orders the terms that no document repeats; a few short texts have no others
+FRAGMENT_SHARE = 0.8
 
 
-def normalize_score_map(scores: dict[str, float]) -> dict[str, float]:
-    if not scores:
+def eligible_terms(index: TermIndex, chunk_docs: list[str], min_freq: int, min_doc_freq: int) -> dict[Key, Term]:
+    min_doc_freq = min(min_doc_freq, len(set(chunk_docs)))
+    kept = {
+        key: term
+        for key, term in index.terms.items()
+        if len(term.mentions) >= min_freq
+        and len({chunk_docs[chunk] for chunk, _, _ in term.mentions}) >= min_doc_freq
+        and not all(len(word) < 2 or word in LIGHT_NOUNS for word in key)
+    }
+
+    def is_fragment(key: Key, term: Term) -> bool:
+        """ "reinforcement" is only ever seen in "reinforcement learning"."""
+        return any(
+            uses >= FRAGMENT_SHARE * len(term.mentions) and index.resolve(longer) in kept and index.resolve(longer) != key
+            for longer, uses in term.longer.items()
+        )
+
+    return {key: term for key, term in kept.items() if not is_fragment(key, term)}
+
+
+def residual_idf(units_with_term: int, mentions: int, units: int) -> float:
+    """How much more a term clusters than chance would have it. Near zero for "result", high for "robot"."""
+    return max(0.0, -math.log2(units_with_term / units) + math.log2(1 - math.exp(-mentions / units)))
+
+
+def textrank(terms: dict[Key, Term], window: int = 4, rounds: int = 30, damping: float = 0.85) -> dict[Key, float]:
+    """PageRank over terms mentioned next to each other; the average is 1."""
+    keys = list(terms)
+    if not keys:
         return {}
-    vals = list(scores.values())
-    lo, hi = min(vals), max(vals)
-    if hi <= lo:
-        return {k: 1.0 for k in scores}
-    return {k: (v - lo) / (hi - lo) for k, v in scores.items()}
+    places = sorted((chunk, start, n) for n, key in enumerate(keys) for chunk, start, _ in terms[key].mentions)
+    links: Counter = Counter()
+    for i, (chunk, _, a) in enumerate(places):
+        for other_chunk, _, b in places[i + 1 : i + 1 + window]:
+            if other_chunk == chunk and a != b:
+                links[a, b] += 1
+                links[b, a] += 1
+    score = np.ones(len(keys))
+    if links:
+        source, target = np.array(list(links)).T
+        weight = np.fromiter(links.values(), float)
+        weight /= np.bincount(source, weight, len(keys))[source]
+        for _ in range(rounds):
+            score = 1 - damping + damping * np.bincount(target, weight * score[source], len(keys))
+    return dict(zip(keys, score.tolist()))
 
 
-def compute_token_freq(chunks: list[DocumentChunk]) -> Counter:
-    cnt = Counter()
-    for chunk in chunks:
-        toks = [t.lower() for t in TOKEN_RE.findall(chunk.text)]
-        toks = [t for t in toks if t not in STOPWORDS and len(t) > 1]
-        cnt.update(toks)
-    return cnt
+def score_terms(
+    terms: dict[Key, Term],
+    links: Iterable[tuple[Key, Key]],
+    chunk_docs: list[str],
+    method: str,
+    limit: int,
+) -> dict[Key, float]:
+    """The best `limit` terms, scores in 0..1 where 0.5 is a typical candidate. `links` are (class, member) pairs.
 
-
-def compute_term_freq(terms: list[str], chunks: list[DocumentChunk]) -> Counter:
-    freq = Counter()
-    patterns = {t: compile_term_pattern(t) for t in terms}
-    for chunk in chunks:
-        text = chunk.text
-        for t, pat in patterns.items():
-            hits = len(pat.findall(text))
-            if hits > 0:
-                freq[t] += hits
-    return freq
-
-
-def compute_term_doc_freq(terms: list[str], chunks: list[DocumentChunk]) -> dict[str, int]:
-    doc_sets: dict[str, set[str]] = {t: set() for t in terms}
-    patterns = {t: compile_term_pattern(t) for t in terms}
-    for chunk in chunks:
-        text = chunk.text
-        doc_id = str(chunk.document_id)
-        for t, pat in patterns.items():
-            if pat.search(text):
-                doc_sets[t].add(doc_id)
-    return {t: len(ids) for t, ids in doc_sets.items()}
-
-
-def suppress_subsumed_single_tokens(
-    scores: dict[str, float],
-    term_doc_freq: dict[str, int],
-) -> dict[str, float]:
-    if not scores:
+    `method` says what makes a term prominent: "tfidf" its spread over the documents, "textrank" its
+    place in the graph of neighbouring terms, "both" the mean of the two.
+    """
+    if not terms:
         return {}
-    multi_terms = [t for t in scores.keys() if len(t.split()) >= 2]
-    if not multi_terms:
-        return scores
-    out = dict(scores)
-    for term in list(out.keys()):
-        toks = [t.lower() for t in TOKEN_RE.findall(term)]
-        if len(toks) != 1:
-            continue
-        tok = toks[0]
-        df = int(term_doc_freq.get(term, 0))
-        if len(tok) < 4 or tok in GENERIC_TERMS or tok in BAD_SINGLE_TOKENS:
-            out.pop(term, None)
-            continue
-        if df >= 4:
-            continue
-        for mt in multi_terms:
-            mt_toks = [t.lower() for t in TOKEN_RE.findall(mt)]
-            if tok not in mt_toks:
-                continue
-            if int(term_doc_freq.get(mt, 0)) >= max(2, df):
-                out.pop(term, None)
-                break
-    return out
+    docs = len(set(chunk_docs))
+    children, parents = defaultdict(set), defaultdict(set)
+    for parent, child in links:
+        children[parent].add(child)
+        parents[child].add(parent)
 
-
-def candidate_quality_score(
-    term: str,
-    base_norm_score: float,
-    doc_freq: int,
-    total_docs: int,
-) -> float:
-    tokens = [t.lower() for t in TOKEN_RE.findall(term)]
-    if not tokens:
-        return 0.0
-    df_ratio = doc_freq / max(1, total_docs)
-    df_component = min(1.0, df_ratio / 0.6)
-    phrase_bonus = 1.0 if len(tokens) >= 2 else 0.35
-    shape_penalty = 1.0
-    if any(ch.isdigit() for ch in term):
-        shape_penalty -= 0.25
-    if len(tokens) == 1 and len(tokens[0]) <= 3:
-        shape_penalty -= 0.25
-    if len(tokens) > 4:
-        shape_penalty -= 0.30
-    score = (0.55 * base_norm_score) + (0.30 * df_component) + (0.15 * phrase_bonus)
-    return max(0.0, min(1.0, score * shape_penalty))
-
-
-def compute_cvalue_scores(terms: list[str], term_freq: Counter) -> dict[str, float]:
-    containing_map: dict[str, list[str]] = defaultdict(list)
-    for t in terms:
-        t_space = f" {t} "
-        for longer in terms:
-            if longer == t or len(longer) <= len(t):
-                continue
-            if t_space in f" {longer} ":
-                containing_map[t].append(longer)
-    cvals: dict[str, float] = {}
-    for t in terms:
-        words = t.split()
-        length_weight = math.log2(1 + len(words))
-        ft = float(term_freq.get(t, 0))
-        containing = containing_map.get(t, [])
-        if containing:
-            avg_longer = sum(term_freq.get(x, 0) for x in containing) / max(1, len(containing))
-            base = max(0.0, ft - avg_longer)
+    spread: dict[Key, float] = {}
+    distinct: dict[Key, float] = {}
+    for key, term in terms.items():
+        per_doc = Counter(chunk_docs[chunk] for chunk, _, _ in term.mentions)
+        spread[key] = sum(math.log1p(count) for count in per_doc.values())
+        if docs >= SMALL_COLLECTION:
+            ridf = residual_idf(len(per_doc), len(term.mentions), docs)
         else:
-            base = ft
-        cvals[t] = round(length_weight * base, 6)
-    return cvals
+            ridf = residual_idf(len({chunk for chunk, _, _ in term.mentions}), len(term.mentions), len(chunk_docs))
+        distinct[key] = max(LEAST_DISTINCT, min(1.0, ridf / 1.5))
+    mean = sum(spread.values()) / len(spread)
+    weight = {key: value / mean for key, value in spread.items()}
+    if method != "tfidf":
+        central = textrank(terms)
+        weight = central if method == "textrank" else {key: (weight[key] + central[key]) / 2 for key in terms}
+    weight = {key: value * math.log2(1 + len(key)) for key, value in weight.items()}
 
-
-def compute_pmi_scores(terms: list[str], token_freq: Counter) -> dict[str, float]:
-    total = float(sum(token_freq.values()) or 1.0)
-    pmis: dict[str, float] = {}
-    for t in terms:
-        toks = t.split()
-        if len(toks) < 2:
-            pmis[t] = 0.0
-            continue
-        p_term = min((token_freq.get(tok, 0) / total) for tok in toks)
-        p_prod = 1.0
-        for tok in toks:
-            p_prod *= max(token_freq.get(tok, 0) / total, 1e-12)
-        pmi = math.log((p_term + 1e-12) / (p_prod + 1e-12))
-        pmis[t] = round(max(0.0, pmi), 6)
-    return pmis
-
-
-def refine_term_scores(base_scores: dict[str, float], chunks: list[DocumentChunk]) -> dict[str, float]:
-    if not base_scores:
-        return {}
-    terms = list(base_scores.keys())
-    term_freq = compute_term_freq(terms, chunks)
-    token_freq = compute_token_freq(chunks)
-    cvals = compute_cvalue_scores(terms, term_freq)
-    pmis = compute_pmi_scores(terms, token_freq)
-    n_base = normalize_score_map(base_scores)
-    n_cval = normalize_score_map(cvals)
-    n_pmi = normalize_score_map(pmis)
-    refined: dict[str, float] = {}
-    for t in terms:
-        words = t.split()
-        if len(words) >= 2:
-            score = (0.55 * n_base.get(t, 0.0)) + (0.30 * n_cval.get(t, 0.0)) + (0.15 * n_pmi.get(t, 0.0))
-        else:
-            score = (0.80 * n_base.get(t, 0.0)) + (0.20 * n_cval.get(t, 0.0))
-        refined[t] = round(score, 6)
-    return dict(sorted(refined.items(), key=lambda x: x[1], reverse=True))
-
-
-def deduplicate_terms(
-    terms: dict[str, float],
-    threshold: int | None = None,
-) -> tuple[dict[str, float], dict[str, list[str]]]:
-    if threshold is None:
-        threshold = config.fuzz_threshold
-    from rapidfuzz import fuzz
-
-    canonical_scores: dict[str, float] = {}
-    surface_lists: dict[str, list[str]] = {}
-    sorted_terms = sorted(terms.items(), key=lambda x: x[1], reverse=True)
-    for term, score in sorted_terms:
-        matched = False
-        for canon in list(canonical_scores.keys()):
-            if fuzz.ratio(term, canon) >= threshold:
-                surface_lists[canon].append(term)
-                if score > canonical_scores[canon]:
-                    canonical_scores[canon] = score
-                matched = True
-                break
-        if not matched:
-            canonical_scores[term] = score
-            surface_lists[term] = [term]
-    return canonical_scores, surface_lists
-
+    # Links count only between terms that are kept themselves, so the choice is repeated until it settles.
+    # Terms of the previous round count too: otherwise a class and its member can push each other out in turns.
+    scores = {key: weight[key] * distinct[key] for key in terms}
+    chosen: set[Key] = set()
+    for _ in range(8):
+        best = set(sorted(terms, key=lambda key: (-scores[key], key))[:limit])
+        if best == chosen:
+            break
+        near, chosen = best | chosen, best
+        scores = {
+            key: weight[key]
+            * (distinct[key] + min(1.0, len(children[key] & near) / 3) + 0.3 * bool(parents[key] & near))
+            for key in terms
+        }
+    typical = median(scores.values())
+    ranked = sorted(chosen, key=lambda key: (-scores[key], key))
+    return {key: scores[key] / (scores[key] + typical) if scores[key] else 0.0 for key in ranked}

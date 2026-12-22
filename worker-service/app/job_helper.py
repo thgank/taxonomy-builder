@@ -28,6 +28,8 @@ def update_job_status(
     if not job:
         log.warning("Job %s not found", job_id)
         return
+    if job.status == "CANCELLED" and status == "RUNNING":
+        return  # the stage has not noticed the cancellation yet
 
     job.status = status
     if progress is not None:

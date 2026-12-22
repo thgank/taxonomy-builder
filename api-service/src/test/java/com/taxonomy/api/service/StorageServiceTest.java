@@ -62,4 +62,14 @@ class StorageServiceTest {
         assertTrue(relativePath.contains(collectionId.toString()));
         assertTrue(relativePath.contains(documentId.toString()));
     }
+
+    @Test
+    void resolve_normalizesRelativeStorageRootToAbsolutePath() {
+        StorageService storageService = new StorageService("../data/uploads");
+
+        Path resolved = storageService.resolve("collection/document/file.txt");
+
+        assertTrue(resolved.isAbsolute());
+        assertTrue(resolved.endsWith(Path.of("data", "uploads", "collection", "document", "file.txt")));
+    }
 }

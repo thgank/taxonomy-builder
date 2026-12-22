@@ -94,8 +94,9 @@ def persist_edge_candidates(ctx: BuildContext, candidate_logs: list[dict]) -> in
     return stored
 
 
-def finalize_success(ctx: BuildContext, stored: int) -> None:
-    update_taxonomy_status(ctx.session, ctx.taxonomy_version_id, "READY")
+def finalize_success(ctx: BuildContext, stored: int, *, mark_taxonomy_ready: bool = True) -> None:
+    if mark_taxonomy_ready:
+        update_taxonomy_status(ctx.session, ctx.taxonomy_version_id, "READY")
     add_job_event(
         ctx.session,
         ctx.job_id,
@@ -111,7 +112,8 @@ def finalize_success(ctx: BuildContext, stored: int) -> None:
     )
 
 
-def finalize_empty(ctx: BuildContext, message: str) -> None:
+def finalize_empty(ctx: BuildContext, message: str, *, mark_taxonomy_ready: bool = True) -> None:
     add_job_event(ctx.session, ctx.job_id, "WARN", message)
-    update_taxonomy_status(ctx.session, ctx.taxonomy_version_id, "READY")
+    if mark_taxonomy_ready:
+        update_taxonomy_status(ctx.session, ctx.taxonomy_version_id, "READY")
     update_job_status(ctx.session, ctx.job_id, "RUNNING", progress=100)

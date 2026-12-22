@@ -3,12 +3,26 @@ from __future__ import annotations
 from collections import defaultdict
 
 
+# The text itself states these relations, their score is the chance that it was read right.
+TEXT_METHODS = {"hearst", "lexical_specialization"}
+
 CONNECTIVITY_METHOD_MIN_SCORES = {
     "component_bridge": 0.56,
     "component_anchor_bridge": 0.62,
     "orphan_safe_link": 0.58,
     "connectivity_repair_fallback": 0.56,
-    "hearst_trigger_fallback": 0.62,
+}
+
+METHOD_PRIORITY = {
+    "lexical_specialization": 85,
+    "hearst": 80,
+    "embedding_clustering": 60,
+    "embedding_clustering_secondary_parent": 55,
+    "embedding_clustering_relaxed": 50,
+    "component_bridge": 40,
+    "component_anchor_bridge": 35,
+    "orphan_safe_link": 30,
+    "connectivity_repair_fallback": 25,
 }
 
 
@@ -32,9 +46,17 @@ def edge_method(edge: dict) -> str:
     if isinstance(ev, dict):
         return str(ev.get("method", "unknown"))
     if isinstance(ev, list):
+        best_method = None
+        best_priority = -1
         for item in ev:
             if isinstance(item, dict) and item.get("method"):
-                return str(item["method"])
+                method = str(item["method"])
+                priority = METHOD_PRIORITY.get(method, 0)
+                if priority > best_priority:
+                    best_method = method
+                    best_priority = priority
+        if best_method:
+            return best_method
     return "unknown"
 
 
@@ -48,18 +70,22 @@ def adaptive_method_thresholds(
         by_method[edge_method(e)].append(float(e.get("score", 0.0)))
     out: dict[str, float] = {}
     for method, scores in by_method.items():
-        if len(scores) < 4:
+        if method in TEXT_METHODS:
             out[method] = base_min_score
             continue
+        if len(scores) < 4:
+            out[method] = min(base_min_score, CONNECTIVITY_METHOD_MIN_SCORES.get(method, base_min_score))
+            continue
         pscore = percentile(scores, percentile_value)
-        out[method] = max(0.45, min(base_min_score, round(pscore, 4)))
+        cap = CONNECTIVITY_METHOD_MIN_SCORES.get(method, base_min_score)
+        out[method] = max(0.45, min(base_min_score, cap, round(pscore, 4)))
     return out
 
 
 def edge_min_score(edge: dict, default_score: float, method_thresholds: dict[str, float]) -> float:
     method = edge_method(edge)
     if method in method_thresholds:
-        return float(method_thresholds[method])
+        return float(min(method_thresholds[method], CONNECTIVITY_METHOD_MIN_SCORES.get(method, method_thresholds[method])))
     if method in CONNECTIVITY_METHOD_MIN_SCORES:
         return float(min(default_score, CONNECTIVITY_METHOD_MIN_SCORES[method]))
     return float(default_score)

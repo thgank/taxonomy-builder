@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from itertools import combinations
 
-from sqlalchemy.orm import Session
-
-from app.config import config
-from app.db import Concept, ConceptOccurrence, Document, DocumentChunk
-from app.pipeline.term_extraction_cleaning import compile_term_pattern
 from app.pipeline.taxonomy_build.edge_filters import parent_validity_score
 from app.pipeline.taxonomy_build.graph_metrics import edge_key
 
@@ -33,10 +30,6 @@ def edge_rank_score(edge: dict, concept_doc_freq: dict[str, int]) -> float:
 
 def method_weight(method: str) -> float:
     m = (method or "").lower()
-    if m == "hearst":
-        return 0.72
-    if m == "hearst_trigger_fallback":
-        return 0.62
     if m == "embedding_clustering":
         return 0.64
     if m == "embedding_clustering_secondary_parent":
@@ -71,100 +64,21 @@ def collapse_bidirectional_pairs(pairs: list[dict], concept_doc_freq: dict[str, 
     return out
 
 
-def compute_pair_cooccurrence(chunks: list[DocumentChunk], concept_labels: list[str]) -> dict[tuple[str, str], float]:
-    pair_counts: dict[tuple[str, str], int] = defaultdict(int)
-    label_presence: dict[str, int] = defaultdict(int)
-    labels = [c.strip().lower() for c in concept_labels if len(c.strip()) >= 2]
-    if not labels or not chunks:
+def compute_pair_cooccurrence(chunks: Iterable[set[str]]) -> dict[tuple[str, str], float]:
+    """`chunks` holds the concepts mentioned in every chunk. The most frequent pair gets about 1."""
+    seen: Counter[str] = Counter()
+    together: Counter[tuple[str, str]] = Counter()
+    for labels in chunks:
+        seen.update(labels)
+        together.update(combinations(sorted(labels), 2))
+    if not together:
         return {}
-    patterns = {lbl: re.compile(rf"(?<!\w){re.escape(lbl)}(?!\w)", re.IGNORECASE) for lbl in labels}
-    for chunk in chunks:
-        text = chunk.text
-        hits = []
-        for lbl, pat in patterns.items():
-            if pat.search(text):
-                hits.append(lbl)
-                label_presence[lbl] += 1
-        if len(hits) < 2:
-            continue
-        uniq = sorted(set(hits))
-        for i in range(len(uniq)):
-            for j in range(i + 1, len(uniq)):
-                pair_counts[(uniq[i], uniq[j])] += 1
-                pair_counts[(uniq[j], uniq[i])] += 1
-    if not pair_counts:
-        return {}
-    max_pair = max(pair_counts.values())
+    most = max(together.values())
     support: dict[tuple[str, str], float] = {}
-    for k, v in pair_counts.items():
-        a, b = k
-        pa = label_presence.get(a, 1)
-        pb = label_presence.get(b, 1)
-        discount = 1.0 / (1.0 + 0.02 * max(pa + pb - 4, 0))
-        support[k] = min(1.0, (v / max_pair) * discount)
+    for (a, b), count in together.items():
+        discount = 1.0 / (1.0 + 0.02 * max(seen[a] + seen[b] - 4, 0))
+        support[a, b] = support[b, a] = count / most * discount
     return support
-
-
-def compute_concept_doc_freq(session: Session, concepts: list[Concept]) -> dict[str, int]:
-    if not concepts:
-        return {}
-    concept_ids = [c.id for c in concepts]
-    rows = (
-        session.query(ConceptOccurrence.concept_id, DocumentChunk.document_id)
-        .join(DocumentChunk, ConceptOccurrence.chunk_id == DocumentChunk.id)
-        .filter(ConceptOccurrence.concept_id.in_(concept_ids))
-        .all()
-    )
-    per_concept_docs: dict[str, set[str]] = defaultdict(set)
-    for concept_id, document_id in rows:
-        per_concept_docs[str(concept_id)].add(str(document_id))
-    out: dict[str, int] = {}
-    for c in concepts:
-        out[c.canonical] = len(per_concept_docs.get(str(c.id), set()))
-
-    # Concept occurrences are capped per term; this can underestimate doc-freq
-    # and cause valid parents to be rejected. Recompute exact df for low-df terms.
-    collection_id = concepts[0].collection_id
-    refine_labels = [
-        c.canonical
-        for c in concepts
-        if out.get(c.canonical, 0) < int(max(1, config.min_parent_doc_freq))
-    ]
-    if not refine_labels:
-        return out
-
-    doc_ids = [
-        d[0]
-        for d in (
-            session.query(Document.id)
-            .filter(
-                Document.collection_id == collection_id,
-                Document.status == "PARSED",
-            )
-            .all()
-        )
-    ]
-    if not doc_ids:
-        return out
-
-    patterns = {label: compile_term_pattern(label) for label in refine_labels}
-    refined_docs: dict[str, set[str]] = {label: set() for label in refine_labels}
-    rows = (
-        session.query(DocumentChunk.document_id, DocumentChunk.text)
-        .filter(DocumentChunk.document_id.in_(doc_ids))
-        .yield_per(500)
-    )
-    for doc_id, chunk_text in rows:
-        text = chunk_text or ""
-        if not text:
-            continue
-        doc_key = str(doc_id)
-        for label, pattern in patterns.items():
-            if pattern.search(text):
-                refined_docs[label].add(doc_key)
-    for label, docs in refined_docs.items():
-        out[label] = max(out.get(label, 0), len(docs))
-    return out
 
 
 def connectivity_critical_edge_keys(

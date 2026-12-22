@@ -1,0 +1,33 @@
+run_id: arxiv-5cat-balanced
+output_dir: reports/research_runs/arxiv-5cat-balanced
+dataset:
+  name: arxiv
+  path: data/research/arxiv-metadata-oai-snapshot.json
+  categories:
+    - cs.CL
+    - cs.LG
+    - cs.CV
+    - stat.ML
+    - cs.AI
+  docs_per_category: 200
+  random_state: 42
+  text_fields:
+    - title
+    - abstract
+  label_field: categories
+methods:
+  enabled:
+    - lda
+    - bertopic
+    - agglomerative
+    - service
+  num_topics: 5
+  max_features: 8000
+  embedding_backend: tfidf_svd
+  embedding_dim: 96
+  service_enabled: false
+plots:
+  enabled: true
+  projection: pca
+  max_points: 3000
+

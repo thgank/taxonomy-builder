@@ -4,7 +4,8 @@ import re
 from collections import Counter
 
 from app.config import config
-from app.pipeline.taxonomy_build.edge_scoring import edge_method
+from app.pipeline.term_extraction_cleaning import concept_quality_flags
+from app.pipeline.taxonomy_build.edge_scoring import TEXT_METHODS, edge_method
 from app.pipeline.taxonomy_text import is_low_quality_label
 
 TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
@@ -94,6 +95,64 @@ FUNCTIONAL_PARENT_TOKENS = {
     "сияқты",
     "және",
     "мен",
+}
+NON_STABLE_SPECIALIZATION_MODIFIERS = {
+    "additional",
+    "better",
+    "different",
+    "extra",
+    "generation",
+    "higher",
+    "large",
+    "larger",
+    "less",
+    "lower",
+    "more",
+    "most",
+    "new",
+    "other",
+    "resource",
+    "small",
+    "smaller",
+    "various",
+}
+LOW_TRUST_CONNECTIVITY_METHODS = {
+    "component_bridge",
+    "component_anchor_bridge",
+    "connectivity_repair_fallback",
+}
+SEMANTIC_ONLY_METHODS = {
+    "embedding_clustering",
+    "embedding_clustering_secondary_parent",
+    "embedding_clustering_relaxed",
+}
+RELATEDNESS_HEAD_TOKENS = {
+    "accuracy",
+    "benchmark",
+    "bench",
+    "choice",
+    "choices",
+    "code",
+    "data",
+    "dataset",
+    "datasets",
+    "evaluation",
+    "exemplar",
+    "exemplars",
+    "feedback",
+    "function",
+    "instruction",
+    "learning",
+    "model",
+    "models",
+    "optimization",
+    "prompt",
+    "qa",
+    "rate",
+    "reasoning",
+    "setting",
+    "size",
+    "source",
 }
 
 
@@ -185,6 +244,134 @@ def evidence_max_value(edge: dict, key: str) -> float:
     return best
 
 
+def _singular_token(token: str) -> str:
+    token = token.lower().strip()
+    if len(token) > 4 and token.endswith("ies"):
+        return f"{token[:-3]}y"
+    if len(token) > 4 and token.endswith("ses"):
+        return token[:-2]
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
+def _unstable_modifier_tokens(parent: str, child: str) -> set[str]:
+    parent_tokens = [_singular_token(t) for t in TOKEN_RE.findall(parent.lower())]
+    child_tokens = [_singular_token(t) for t in TOKEN_RE.findall(child.lower())]
+    if not parent_tokens or len(child_tokens) <= len(parent_tokens):
+        return set()
+    parent_counts = Counter(parent_tokens)
+    extras: set[str] = set()
+    for token in child_tokens:
+        count = parent_counts.get(token, 0)
+        if count > 0:
+            parent_counts[token] = count - 1
+        else:
+            extras.add(token)
+    return extras & NON_STABLE_SPECIALIZATION_MODIFIERS
+
+
+def _suffix_match(longer: list[str], shorter: list[str]) -> bool:
+    return bool(shorter) and len(longer) > len(shorter) and longer[-len(shorter) :] == shorter
+
+
+def _nominalization_variant(a: str, b: str) -> bool:
+    a = _singular_token(a)
+    b = _singular_token(b)
+    if a == b:
+        return True
+    return (
+        len(a) >= 4
+        and len(b) >= 4
+        and (a.startswith(b) or b.startswith(a))
+        and (a.endswith("ing") or b.endswith("ing"))
+    )
+
+
+def _low_trust_connectivity_relatedness_reason(method: str, parent_tokens: list[str], child_tokens: list[str]) -> str | None:
+    if method not in LOW_TRUST_CONNECTIVITY_METHODS:
+        return None
+    if not parent_tokens or not child_tokens:
+        return None
+
+    parent_norm = [_singular_token(t) for t in parent_tokens]
+    child_norm = [_singular_token(t) for t in child_tokens]
+    shared = set(parent_norm) & set(child_norm)
+
+    if _suffix_match(parent_norm, child_norm):
+        return "reversed_lexical_specialization"
+
+    if (
+        len(parent_norm) >= 2
+        and len(child_norm) >= 2
+        and parent_norm[-1] == child_norm[-1]
+        and parent_norm[0] != child_norm[0]
+        and parent_norm[-1] in RELATEDNESS_HEAD_TOKENS
+    ):
+        return "related_sibling_edge"
+
+    if (
+        len(parent_norm) >= 2
+        and len(child_norm) >= 2
+        and parent_norm[0] == child_norm[0]
+        and parent_norm[-1] != child_norm[-1]
+        and (parent_norm[0] in RELATEDNESS_HEAD_TOKENS or parent_norm[-1] in RELATEDNESS_HEAD_TOKENS)
+    ):
+        return "related_sibling_edge"
+
+    if (
+        len(parent_norm) == 2
+        and len(child_norm) == 2
+        and parent_norm[0] == child_norm[0]
+        and _nominalization_variant(parent_norm[-1], child_norm[-1])
+    ):
+        return "related_nominalization_edge"
+
+    if (
+        len(parent_norm) >= 2
+        and len(child_norm) >= 2
+        and shared
+        and shared <= RELATEDNESS_HEAD_TOKENS
+        and not _suffix_match(child_norm, parent_norm)
+        and not _suffix_match(parent_norm, child_norm)
+    ):
+        return "related_cross_token_edge"
+
+    return None
+
+
+def _is_acronym_like(token: str) -> bool:
+    token = _singular_token(token)
+    if not (2 <= len(token) <= 6) or not token.isalpha():
+        return False
+    vowels = sum(1 for ch in token if ch in "aeiou")
+    return vowels <= 1
+
+
+def _semantic_only_acronym_reason(
+    method: str,
+    parent_tokens: list[str],
+    child_tokens: list[str],
+    *,
+    semantic: float,
+    effective_lex: float,
+    cooc: float,
+) -> str | None:
+    if method not in SEMANTIC_ONLY_METHODS:
+        return None
+    if len(parent_tokens) != 1 or len(child_tokens) < 2:
+        return None
+    parent = _singular_token(parent_tokens[0])
+    child_norm = {_singular_token(t) for t in child_tokens}
+    if parent in child_norm:
+        return None
+    if not _is_acronym_like(parent):
+        return None
+    if effective_lex <= 0.05 and cooc < 0.01 and semantic < 0.90:
+        return "semantic_only_acronym_parent"
+    return None
+
+
 def edge_rejection_reason(
     edge: dict,
     concept_doc_freq: dict[str, int],
@@ -193,10 +380,20 @@ def edge_rejection_reason(
 ) -> str | None:
     parent = edge["hypernym"]
     child = edge["hyponym"]
+    method = edge_method(edge)
+    if method in TEXT_METHODS:
+        # The checks below guard guesses that were made from similarity.
+        return None if float(edge.get("score", 0.0)) >= min_score else "score_below_threshold"
     if not is_valid_parent_label(parent, concept_doc_freq):
         return "invalid_parent_label"
     if parent_validity_score(parent, concept_doc_freq) < 0.42:
         return "low_parent_validity"
+    parent_flags = concept_quality_flags(parent)
+    child_flags = concept_quality_flags(child)
+    hard_parent_flags = parent_flags - {"weak_single_anchor"}
+    hard_child_flags = child_flags - {"weak_single_anchor"}
+    if hard_parent_flags or hard_child_flags:
+        return "low_quality_label"
     if is_low_quality_label(parent) or is_low_quality_label(child):
         return "low_quality_label"
     pt = TOKEN_RE.findall(parent.lower())
@@ -205,7 +402,6 @@ def edge_rejection_reason(
     recovery_lex_floor = float(config.recovery_lexical_override_lexical)
     recovery_score_floor = float(config.recovery_lexical_override_min_score)
     if len(pt) == 1 and len(ct) == 1:
-        method = edge_method(edge)
         semantic = semantic_from_evidence(edge)
         score = float(edge.get("score", 0.0))
         sim = evidence_max_value(edge, "similarity")
@@ -233,14 +429,48 @@ def edge_rejection_reason(
     if float(edge.get("score", 0.0)) < min_score:
         return "score_below_threshold"
     semantic = semantic_from_evidence(edge)
+    score = float(edge.get("score", 0.0))
+    sim = evidence_max_value(edge, "similarity")
+    lex = evidence_max_value(edge, "lexical_similarity")
+    cooc = evidence_max_value(edge, "cooccurrence_support")
+    token_lex = 0.0
+    if pt and ct:
+        token_lex = len(set(pt) & set(ct)) / max(1, len(set(pt) | set(ct)))
+    effective_lex = max(lex, token_lex)
+    generic_parent = "weak_single_anchor" in parent_flags and not hard_parent_flags
+    generic_child = "weak_single_anchor" in child_flags and not hard_child_flags
+
+    connectivity_relatedness_reason = _low_trust_connectivity_relatedness_reason(method, pt, ct)
+    if connectivity_relatedness_reason:
+        return connectivity_relatedness_reason
+
+    semantic_only_acronym_reason = _semantic_only_acronym_reason(
+        method,
+        pt,
+        ct,
+        semantic=semantic,
+        effective_lex=effective_lex,
+        cooc=cooc,
+    )
+    if semantic_only_acronym_reason:
+        return semantic_only_acronym_reason
+
+    if generic_child:
+        return "generic_anchor_child"
+
+    if generic_parent:
+        if _unstable_modifier_tokens(parent, child):
+            return "generic_anchor_parent"
+        parent_df = int(concept_doc_freq.get(parent, 0))
+        keep_generic_parent = (
+            parent_df >= max(config.generic_anchor_parent_min_doc_freq, config.min_parent_doc_freq)
+            and score >= config.generic_anchor_parent_min_score
+            and (semantic >= 0.58 or effective_lex >= 0.24)
+        )
+        if not keep_generic_parent:
+            return "generic_anchor_parent"
+
     if semantic > 0:
-        method = edge_method(edge)
-        sim = evidence_max_value(edge, "similarity")
-        lex = evidence_max_value(edge, "lexical_similarity")
-        token_lex = 0.0
-        if pt and ct:
-            token_lex = len(set(pt) & set(ct)) / max(1, len(set(pt) | set(ct)))
-        effective_lex = max(lex, token_lex)
         parent_validity = parent_validity_score(parent, concept_doc_freq)
         semantic_floor = 0.55
         if recovery_mode and method in {
@@ -255,19 +485,12 @@ def edge_rejection_reason(
             semantic_floor = max(0.42, semantic_floor)
     else:
         semantic_floor = 0.0
-        method = edge_method(edge)
-        sim = evidence_max_value(edge, "similarity")
-        token_lex = 0.0
-        if pt and ct:
-            token_lex = len(set(pt) & set(ct)) / max(1, len(set(pt) | set(ct)))
-        effective_lex = max(evidence_max_value(edge, "lexical_similarity"), token_lex)
+        effective_lex = max(effective_lex, 0.0)
 
     if semantic > 0 and semantic < semantic_floor:
         if method in {"component_bridge", "component_anchor_bridge"} and float(edge.get("score", 0.0)) >= 0.68:
             return None
         if method == "component_anchor_bridge" and sim >= 0.58 and lex >= 0.18:
-            return None
-        if method in {"hearst", "hearst_trigger_fallback"} and sim >= 0.16 and float(edge.get("score", 0.0)) >= 0.56:
             return None
         if (
             recovery_mode

@@ -3,6 +3,9 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
+import numpy as np
+
+from app.pipeline.embedding_client import encode_texts
 from app.pipeline.taxonomy_build.connectivity_candidates import component_representative
 from app.pipeline.taxonomy_build.edge_filters import parent_validity_score
 from app.pipeline.taxonomy_build.graph_metrics import components_with_nodes, edge_key
@@ -61,11 +64,7 @@ def fallback_semantic_connectivity_candidates(
     semantic_scores: dict[tuple[str, str], float] = {}
     if len(rows) >= 2:
         try:
-            from sentence_transformers import SentenceTransformer
-            import numpy as np
-
-            model = SentenceTransformer("paraphrase-multilingual-MiniLM-L12-v2")
-            vectors = model.encode(rows, show_progress_bar=False, normalize_embeddings=True)
+            vectors = encode_texts(rows)
             idx = {rows[i]: i for i in range(len(rows))}
             for r in reps:
                 for a in largest_candidates:
@@ -172,11 +171,7 @@ def anchor_connect_components(
     rows = list(dict.fromkeys(reps + base_anchors))
     if len(rows) >= 2:
         try:
-            from sentence_transformers import SentenceTransformer
-            import numpy as np
-
-            model = SentenceTransformer("paraphrase-multilingual-MiniLM-L12-v2")
-            vectors = model.encode(rows, show_progress_bar=False, normalize_embeddings=True)
+            vectors = encode_texts(rows)
             idx = {rows[i]: i for i in range(len(rows))}
             for r in reps:
                 for a in base_anchors:

@@ -1,21 +1,26 @@
 from __future__ import annotations
 
-from collections import Counter, defaultdict
-from pathlib import Path
+from collections import defaultdict
 
 from sqlalchemy.orm import Session
 
-from app.config import config
+from app.config import REPO_ROOT, config
 from app.db import (
     Concept,
     ConceptOccurrence,
-    Document,
     DocumentChunk,
     TaxonomyThresholdProfile,
 )
+from app.job_helper import add_job_event
 from app.pipeline.taxonomy_build.build_types import BuildContext
-from app.pipeline.taxonomy_build.pair_ops import compute_concept_doc_freq
+from app.pipeline.taxonomy_build.concept_families import infer_concept_families
+from app.pipeline.taxonomy_build.concept_normalization import alias_groups, build_concept_metadata
+from app.pipeline.taxonomy_build.backbone_induction import induce_backbone
+from app.pipeline.taxonomy_build.family_assignment import build_family_assignments
+from app.pipeline.taxonomy_build.hypernym_ranker_loader import load_hypernym_ranker
+from app.pipeline.taxonomy_build.pair_ops import compute_pair_cooccurrence
 from app.pipeline.taxonomy_build_settings import load_build_settings
+from app.pipeline.term_extraction import load_chunks_by_lang
 
 
 def _load_threshold_profile(session: Session, collection_id: str, profile_name: str) -> tuple[str | None, dict]:
@@ -49,7 +54,7 @@ def _load_threshold_profile(session: Session, collection_id: str, profile_name: 
 
 
 def _load_edge_ranker(model_path: str) -> object | None:
-    path = Path(model_path)
+    path = REPO_ROOT / model_path
     if not path.exists():
         return None
     try:
@@ -96,6 +101,23 @@ def _build_evidence_index(
     return dict(out)
 
 
+def _load_mentions(session: Session, concepts: list[Concept]) -> tuple[dict[str, int], dict[tuple[str, str], float]]:
+    """Document frequency of every concept and how often two of them share a chunk."""
+    labels = {c.id: c.canonical for c in concepts}
+    rows = (
+        session.query(ConceptOccurrence.concept_id, ConceptOccurrence.chunk_id, DocumentChunk.document_id)
+        .join(DocumentChunk, ConceptOccurrence.chunk_id == DocumentChunk.id)
+        .filter(ConceptOccurrence.concept_id.in_(list(labels)))
+        .all()
+    )
+    documents: dict[str, set] = {label: set() for label in labels.values()}
+    in_chunk: dict[object, set[str]] = defaultdict(set)
+    for concept_id, chunk_id, document_id in rows:
+        documents[labels[concept_id]].add(document_id)
+        in_chunk[chunk_id].add(labels[concept_id])
+    return {label: len(found) for label, found in documents.items()}, compute_pair_cooccurrence(in_chunk.values())
+
+
 def load_build_context(
     session: Session,
     job_id: str,
@@ -106,31 +128,21 @@ def load_build_context(
     concepts = (
         session.query(Concept)
         .filter(Concept.collection_id == collection_id)
+        .order_by(Concept.score.desc(), Concept.canonical)
         .all()
     )
     settings = load_build_settings(params, len(concepts))
     concept_map = {c.canonical: c for c in concepts}
-    concept_doc_freq = compute_concept_doc_freq(session, concepts)
+    concept_doc_freq, cooccurrence = _load_mentions(session, concepts)
     concept_scores = {c.canonical: float(c.score or 0.0) for c in concepts}
+    concept_metadata = build_concept_metadata(concepts, concept_doc_freq, concept_scores)
+    normalized_alias_groups = alias_groups(concept_metadata)
+    family_map, families, family_roots = infer_concept_families(concept_metadata)
+    family_assignments = build_family_assignments(concept_metadata, family_map, families)
+    backbone = induce_backbone(concept_metadata, family_map, families, family_roots)
 
-    docs = (
-        session.query(Document)
-        .filter(Document.collection_id == collection_id, Document.status == "PARSED")
-        .all()
-    )
-    doc_ids = [str(d.id) for d in docs]
-    chunks = (
-        session.query(DocumentChunk)
-        .filter(DocumentChunk.document_id.in_(doc_ids))
-        .all()
-    )
-
-    lang_groups: dict[str, list[DocumentChunk]] = defaultdict(list)
-    for chunk in chunks:
-        lang = (chunk.lang or config.default_language or "en").lower()[:2]
-        lang_groups[lang].append(chunk)
-
-    lang_counts = dict(Counter({k: len(v) for k, v in lang_groups.items()}))
+    lang_groups = load_chunks_by_lang(session, collection_id)
+    lang_counts = {lang: len(chunks) for lang, chunks in lang_groups.items()}
     dominant_lang = max(lang_counts, key=lang_counts.get) if lang_counts else "en"
     threshold_profile_id, threshold_profile = _load_threshold_profile(
         session,
@@ -138,8 +150,12 @@ def load_build_context(
         settings.threshold_profile_name,
     )
     ranker = None
-    if settings.edge_ranker_enabled:
+    if settings.enable_hypernym_ranker:
+        ranker = load_hypernym_ranker(settings.hypernym_ranker_model_path)
+    if ranker is None and settings.edge_ranker_enabled:
         ranker = _load_edge_ranker(settings.edge_ranker_model_path)
+    if ranker is None and (settings.enable_hypernym_ranker or settings.edge_ranker_enabled):
+        add_job_event(session, job_id, "WARN", "A ranker is enabled, but its model could not be loaded: edges are not ranked")
     evidence_index: dict[str, list[dict]] = {}
     if settings.evidence_linking_enabled:
         evidence_index = _build_evidence_index(
@@ -159,8 +175,7 @@ def load_build_context(
         concept_map=concept_map,
         concept_doc_freq=concept_doc_freq,
         concept_scores=concept_scores,
-        chunks=chunks,
-        lang_groups=dict(lang_groups),
+        lang_groups=lang_groups,
         lang_counts=lang_counts,
         dominant_lang=dominant_lang,
         concept_labels=[c.canonical for c in concepts],
@@ -169,4 +184,12 @@ def load_build_context(
         threshold_profile=threshold_profile,
         ranker=ranker,
         evidence_index=evidence_index,
+        concept_metadata=concept_metadata,
+        alias_groups=normalized_alias_groups,
+        family_map=family_map,
+        family_assignments=family_assignments,
+        family_roots=backbone.family_roots,
+        backbone_roots=backbone.roots,
+        primary_family_by_concept=backbone.primary_family_by_concept,
+        cooccurrence=cooccurrence,
     )

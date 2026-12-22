@@ -19,7 +19,8 @@ public class StorageService {
     private final Path rootPath;
 
     public StorageService(@Value("${app.storage.path}") String storagePath) {
-        this.rootPath = Path.of(storagePath);
+        this.rootPath = Path.of(storagePath).toAbsolutePath().normalize();
+        log.info("Using storage root: {}", this.rootPath);
     }
 
     /**

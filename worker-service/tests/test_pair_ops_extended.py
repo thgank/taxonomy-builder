@@ -1,23 +1,6 @@
-from types import SimpleNamespace
-from unittest.mock import MagicMock
-import uuid
+import pytest
 
 from app.pipeline.taxonomy_build import pair_ops
-
-
-def _query_all(result):
-    query = MagicMock()
-    query.join.return_value = query
-    query.filter.return_value = query
-    query.all.return_value = result
-    return query
-
-
-def _yield_query(rows):
-    query = MagicMock()
-    query.filter.return_value = query
-    query.yield_per.return_value = rows
-    return query
 
 
 def test_edge_rank_method_weight_and_collapse_bidirectional_pairs():
@@ -27,43 +10,20 @@ def test_edge_rank_method_weight_and_collapse_bidirectional_pairs():
 
     collapsed = pair_ops.collapse_bidirectional_pairs([forward, backward], concept_doc_freq)
 
-    assert pair_ops.method_weight("hearst") == 0.72
     assert pair_ops.method_weight("component_bridge") == 0.58
     assert len(collapsed) == 1
     assert collapsed[0]["hypernym"] == "energy"
 
 
 def test_compute_pair_cooccurrence_builds_discounted_support_scores():
-    chunks = [
-        SimpleNamespace(text="Energy and battery storage improve resilience", document_id="doc-1"),
-        SimpleNamespace(text="Energy and battery storage stabilize the grid", document_id="doc-2"),
-    ]
+    support = pair_ops.compute_pair_cooccurrence([{"energy", "storage"}, {"energy", "storage", "grid"}, {"grid"}])
 
-    support = pair_ops.compute_pair_cooccurrence(chunks, ["energy", "battery storage", "grid"])
-
-    assert support[("energy", "battery storage")] > 0.0
-    assert support[("battery storage", "energy")] == support[("energy", "battery storage")]
-
-
-def test_compute_concept_doc_freq_refines_low_frequency_terms(monkeypatch):
-    collection_id = uuid.uuid4()
-    concept_energy = SimpleNamespace(id=uuid.uuid4(), canonical="energy", collection_id=collection_id)
-    concept_storage = SimpleNamespace(id=uuid.uuid4(), canonical="battery storage", collection_id=collection_id)
-    session = MagicMock()
-    session.query.side_effect = [
-        _query_all([(concept_energy.id, uuid.uuid4())]),
-        _query_all([(uuid.uuid4(),), (uuid.uuid4(),)]),
-        _yield_query([
-            (uuid.uuid4(), "battery storage improves resilience"),
-            (uuid.uuid4(), "battery storage balances load"),
-        ]),
-    ]
-    monkeypatch.setattr(pair_ops, "config", SimpleNamespace(min_parent_doc_freq=2))
-
-    result = pair_ops.compute_concept_doc_freq(session, [concept_energy, concept_storage])
-
-    assert result["energy"] == 1
-    assert result["battery storage"] == 2
+    assert support["energy", "storage"] == support["storage", "energy"] == 1.0
+    assert support["energy", "grid"] == 0.5
+    # Words that are everywhere share chunks by chance.
+    common = pair_ops.compute_pair_cooccurrence([{"energy", "storage"}] * 2 + [{"energy"}] * 50)
+    assert common["energy", "storage"] == pytest.approx(0.5)
+    assert pair_ops.compute_pair_cooccurrence([{"energy"}, set()]) == {}
 
 
 def test_connectivity_and_hubness_helpers_preserve_critical_edges():

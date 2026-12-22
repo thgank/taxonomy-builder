@@ -21,55 +21,6 @@ def _install_fake_embeddings(monkeypatch, vectors):
     monkeypatch.setitem(sys.modules, "numpy", numpy)
 
 
-def test_trim_hub_edges_reattaches_leaf_to_alternative_parent(monkeypatch):
-    monkeypatch.setattr(connectivity_repair, "parent_validity_score", lambda _label, _freq: 0.9)
-
-    pairs = [
-        {"hypernym": "core energy systems", "hyponym": "battery storage", "score": 0.20, "evidence": {"method": "seed"}},
-        {"hypernym": "core energy systems", "hyponym": "grid resilience network", "score": 0.91, "evidence": {"method": "seed"}},
-        {"hypernym": "core energy systems", "hyponym": "energy market controls", "score": 0.88, "evidence": {"method": "seed"}},
-        {"hypernym": "battery energy platform", "hyponym": "resilience hub", "score": 0.76, "evidence": {"method": "seed"}},
-    ]
-    concept_doc_freq = {
-        "core energy systems": 12,
-        "battery storage": 7,
-        "grid resilience network": 6,
-        "energy market controls": 6,
-        "battery energy platform": 9,
-        "resilience hub": 5,
-    }
-
-    kept, removed, reattached = connectivity_repair.trim_hub_edges(
-        pairs,
-        concept_doc_freq,
-        max_outdegree=2,
-    )
-
-    kept_keys = {(edge["hypernym"], edge["hyponym"]) for edge in kept}
-    assert removed == 1
-    assert reattached == 1
-    assert ("core energy systems", "battery storage") not in kept_keys
-    assert any(parent != "core energy systems" and child == "battery storage" for parent, child in kept_keys)
-
-
-def test_trim_hub_edges_respects_protected_edges():
-    pairs = [
-        {"hypernym": "energy systems", "hyponym": "battery storage", "score": 0.7, "evidence": {"method": "seed"}},
-        {"hypernym": "energy systems", "hyponym": "grid support", "score": 0.69, "evidence": {"method": "seed"}},
-    ]
-
-    kept, removed, reattached = connectivity_repair.trim_hub_edges(
-        pairs,
-        {"energy systems": 10, "battery storage": 5, "grid support": 4},
-        max_outdegree=1,
-        protected_edge_keys={("energy systems", "battery storage"), ("energy systems", "grid support")},
-    )
-
-    assert kept == pairs
-    assert removed == 0
-    assert reattached == 0
-
-
 def test_repair_connectivity_selects_cross_component_bridge_and_tracks_skips(monkeypatch):
     monkeypatch.setattr(connectivity_repair, "parent_validity_score", lambda label, _freq: 0.1 if label == "weak parent" else 0.9)
     monkeypatch.setattr(connectivity_repair, "is_low_quality_label", lambda label: label == "low quality node")

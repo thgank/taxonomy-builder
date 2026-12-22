@@ -26,10 +26,49 @@ from app.job_helper import (
     update_job_status, add_job_event, update_taxonomy_status, is_job_cancelled,
 )
 from app.logger import get_logger
+from app.pipeline.term_extraction_cleaning import concept_quality_flags
 from app.pipeline.taxonomy_quality import compute_graph_quality
 from app.pipeline.taxonomy_text import is_low_quality_label, tokenize
 
 log = get_logger(__name__)
+
+LOW_TRUST_REPAIR_METHODS = {
+    "component_anchor_bridge",
+    "component_bridge",
+    "connectivity_repair_fallback",
+}
+
+
+def _edge_evidence_items(edge: TaxonomyEdge) -> list[dict[str, Any]]:
+    evidence = getattr(edge, "evidence", None)
+    if isinstance(evidence, dict):
+        return [evidence]
+    if isinstance(evidence, list):
+        return [item for item in evidence if isinstance(item, dict)]
+    return []
+
+
+def _edge_evidence_methods(edge: TaxonomyEdge) -> set[str]:
+    methods: set[str] = set()
+    direct_method = getattr(edge, "method", None)
+    if direct_method:
+        methods.add(str(direct_method).lower())
+    for item in _edge_evidence_items(edge):
+        method = item.get("method")
+        if method:
+            methods.add(str(method).lower())
+    return methods
+
+
+def _edge_llm_decisions(edge: TaxonomyEdge) -> set[str]:
+    decisions: set[str] = set()
+    for item in _edge_evidence_items(edge):
+        llm = item.get("llm")
+        if isinstance(llm, dict) and llm.get("decision"):
+            decisions.add(str(llm["decision"]).lower())
+        elif item.get("llm_decision"):
+            decisions.add(str(item["llm_decision"]).lower())
+    return decisions
 
 
 def _compute_structural_metrics(
@@ -93,7 +132,7 @@ def _compute_structural_metrics(
     coverage = len(concept_ids_in_edges) / total_concepts if total_concepts > 0 else 0.0
     high_quality_concepts = [
         c for c in concepts
-        if not is_low_quality_label(c.canonical)
+        if not is_low_quality_label(c.canonical) and not concept_quality_flags(c.canonical)
     ]
     high_quality_ids = {str(c.id) for c in high_quality_concepts}
     high_quality_connected = high_quality_ids & concept_ids_in_edges
@@ -191,6 +230,117 @@ def _compute_edge_confidence_stats(edges: list[TaxonomyEdge]) -> dict[str, Any]:
         "std_dev": round(std_dev, 4),
         "score_distribution": buckets,
         "method_distribution": dict(method_counts),
+    }
+
+
+def _compute_precision_proxy_metrics(
+    concepts: list[Concept],
+    edges: list[TaxonomyEdge],
+) -> dict[str, Any]:
+    concept_by_id = {str(c.id): c for c in concepts}
+    total_edges = len(edges)
+    llm_reject_selected_count = 0
+    llm_accept_selected_count = 0
+    low_trust_repair_edge_count = 0
+    repair_without_llm_count = 0
+    generic_label_edge_count = 0
+    stage_c_selected_count = 0
+    stage_c_promoted_count = 0
+    stage_c_repair_selected_count = 0
+    examples: dict[str, list[dict[str, Any]]] = {
+        "llm_reject_selected": [],
+        "low_trust_repair_without_llm": [],
+        "generic_label_edges": [],
+        "stage_c_promotions": [],
+    }
+
+    def _append_example(bucket: str, edge: TaxonomyEdge, reason: str | None = None) -> None:
+        if len(examples[bucket]) >= 8:
+            return
+        parent = concept_by_id.get(str(edge.parent_concept_id))
+        child = concept_by_id.get(str(edge.child_concept_id))
+        if not parent or not child:
+            return
+        item: dict[str, Any] = {
+            "parent": parent.canonical,
+            "child": child.canonical,
+            "score": round(float(edge.score or 0.0), 4),
+        }
+        if reason:
+            item["reason"] = reason
+        examples[bucket].append(item)
+
+    for edge in edges:
+        parent = concept_by_id.get(str(edge.parent_concept_id))
+        child = concept_by_id.get(str(edge.child_concept_id))
+        if not parent or not child:
+            continue
+
+        llm_decisions = _edge_llm_decisions(edge)
+        if "reject" in llm_decisions:
+            llm_reject_selected_count += 1
+            _append_example("llm_reject_selected", edge)
+        if "accept" in llm_decisions:
+            llm_accept_selected_count += 1
+
+        evidence_items = _edge_evidence_items(edge)
+        methods = _edge_evidence_methods(edge)
+        stage_c_items = [
+            item.get("stage_c")
+            for item in evidence_items
+            if isinstance(item.get("stage_c"), dict)
+        ]
+        if stage_c_items:
+            stage_c_selected_count += 1
+        if any(isinstance(item.get("stage_c_promotion"), dict) for item in evidence_items):
+            stage_c_promoted_count += 1
+            _append_example("stage_c_promotions", edge)
+        has_low_trust_marker = any(
+            bool(item.get("low_trust_repair")) for item in evidence_items
+        )
+        is_low_trust_repair = bool(methods & LOW_TRUST_REPAIR_METHODS) or has_low_trust_marker
+        if is_low_trust_repair:
+            low_trust_repair_edge_count += 1
+            if stage_c_items:
+                stage_c_repair_selected_count += 1
+            if "accept" not in llm_decisions:
+                repair_without_llm_count += 1
+                _append_example("low_trust_repair_without_llm", edge)
+
+        parent_flags = concept_quality_flags(parent.canonical)
+        child_flags = concept_quality_flags(child.canonical)
+        low_quality_parent = is_low_quality_label(parent.canonical)
+        low_quality_child = is_low_quality_label(child.canonical)
+        if parent_flags or child_flags or low_quality_parent or low_quality_child:
+            generic_label_edge_count += 1
+            reasons = sorted(parent_flags | child_flags)
+            if low_quality_parent or low_quality_child:
+                reasons.append("low_quality_label")
+            _append_example("generic_label_edges", edge, reason=",".join(reasons))
+
+    return {
+        "total_edges": total_edges,
+        "llm_reject_selected_count": llm_reject_selected_count,
+        "llm_reject_selected_ratio": round(llm_reject_selected_count / max(1, total_edges), 4),
+        "llm_accept_selected_count": llm_accept_selected_count,
+        "llm_accept_selected_ratio": round(llm_accept_selected_count / max(1, total_edges), 4),
+        "low_trust_repair_edge_count": low_trust_repair_edge_count,
+        "low_trust_repair_edge_ratio": round(
+            low_trust_repair_edge_count / max(1, total_edges),
+            4,
+        ),
+        "repair_without_llm_count": repair_without_llm_count,
+        "repair_without_llm_ratio": round(
+            repair_without_llm_count / max(1, low_trust_repair_edge_count),
+            4,
+        ),
+        "generic_label_edge_count": generic_label_edge_count,
+        "generic_label_edge_ratio": round(generic_label_edge_count / max(1, total_edges), 4),
+        "stage_c_selected_count": stage_c_selected_count,
+        "stage_c_selected_ratio": round(stage_c_selected_count / max(1, total_edges), 4),
+        "stage_c_promoted_count": stage_c_promoted_count,
+        "stage_c_repair_selected_count": stage_c_repair_selected_count,
+        "examples": examples,
     }
 
 
@@ -326,12 +476,17 @@ def _compute_fragmentation_and_risk_metrics(
     total_nodes = len(node_ids)
     small_components = sum(1 for s in components if s <= 2)
     isolated_components = sum(1 for s in components if s == 1)
+    nontrivial_components = sum(1 for s in components if s > 1)
+    connected_components = sum(1 for s in components if s > 1)
     small_component_nodes = sum(s for s in components if s <= 2)
     return {
         "component_count": len(components),
         "largest_component_size": components[0] if components else 0,
         "small_components_count": small_components,
         "isolated_components_count": isolated_components,
+        "nontrivial_component_count": nontrivial_components,
+        "connected_component_count": connected_components,
+        "isolated_component_ratio": round(isolated_components / max(1, total_nodes), 4),
         "fragmentation_index": round(len(components) / max(1, total_nodes), 4),
         "small_component_node_ratio": round(small_component_nodes / max(1, total_nodes), 4),
         "low_score_threshold": round(low_score_threshold, 4),
@@ -429,23 +584,50 @@ def _compute_quality_score_10(
     graph_connectivity: dict[str, Any],
     risk: dict[str, Any],
     manual_review: dict[str, Any],
+    precision_proxy: dict[str, Any] | None = None,
 ) -> float:
-    coverage_candidate = float(structural.get("coverage_candidate_set", 0.0) or 0.0)
-    lcr = float((graph_connectivity.get("all_concepts") or {}).get("largest_component_ratio", 0.0) or 0.0)
-    hubness = float((graph_connectivity.get("all_concepts") or {}).get("hubness", 0.0) or 0.0)
-    fragmentation = float(risk.get("fragmentation_index", 1.0) or 1.0)
-    low_score_tail = float(risk.get("low_score_edge_ratio", 1.0) or 1.0)
-    disagreement = float(manual_review.get("manual_disagreement_rate", 0.0) or 0.0)
+    def _metric(source: dict[str, Any], key: str, default: float) -> float:
+        value = source.get(key, default)
+        if value is None:
+            return default
+        return float(value)
+
+    all_connectivity = graph_connectivity.get("all_concepts") or {}
+    coverage_candidate = _metric(structural, "coverage_candidate_set", 0.0)
+    lcr = _metric(all_connectivity, "largest_component_ratio", 0.0)
+    connected_lcr = _metric(all_connectivity, "connected_largest_component_ratio", lcr)
+    # Blend global coverage pressure with subgraph cohesion so a clean connected
+    # taxonomy slice is not scored as broken only because extraction kept orphans.
+    blended_lcr = (0.65 * lcr) + (0.35 * connected_lcr)
+    hubness = _metric(all_connectivity, "hubness", 0.0)
+    fragmentation = _metric(risk, "fragmentation_index", 1.0)
+    low_score_tail = _metric(risk, "low_score_edge_ratio", 0.0)
+    disagreement = _metric(manual_review, "manual_disagreement_rate", 0.0)
+    precision_proxy = precision_proxy or {}
+    llm_reject_selected = _metric(precision_proxy, "llm_reject_selected_ratio", 0.0)
+    low_trust_repair = _metric(precision_proxy, "low_trust_repair_edge_ratio", 0.0)
+    repair_without_llm = _metric(precision_proxy, "repair_without_llm_ratio", 0.0)
+    generic_label_edges = _metric(precision_proxy, "generic_label_edge_ratio", 0.0)
+    llm_accept_selected = _metric(precision_proxy, "llm_accept_selected_ratio", 0.0)
 
     hubness_penalty = min(1.0, max(0.0, hubness / 8.0))
     score = (
         0.30 * coverage_candidate
-        + 0.25 * lcr
+        + 0.25 * blended_lcr
         + 0.15 * (1.0 - min(1.0, fragmentation))
         + 0.10 * (1.0 - min(1.0, low_score_tail))
         + 0.10 * (1.0 - hubness_penalty)
         + 0.10 * (1.0 - min(1.0, disagreement))
     )
+    precision_penalty = min(
+        0.35,
+        (0.22 * min(1.0, llm_reject_selected))
+        + (0.10 * min(1.0, low_trust_repair))
+        + (0.08 * min(1.0, repair_without_llm))
+        + (0.14 * min(1.0, generic_label_edges)),
+    )
+    precision_reward = min(0.04, 0.04 * min(1.0, llm_accept_selected))
+    score = score - precision_penalty + precision_reward
     return round(max(0.0, min(10.0, 10.0 * score)), 3)
 
 
@@ -522,7 +704,11 @@ def handle_evaluate(session: Session, msg: dict) -> None:
     candidate_concept_ids = {
         str(c.id)
         for c in concepts
-        if not is_low_quality_label(c.canonical) and len(concept_doc_sets.get(str(c.id), set())) >= 2
+        if (
+            not is_low_quality_label(c.canonical)
+            and not concept_quality_flags(c.canonical)
+            and len(concept_doc_sets.get(str(c.id), set())) >= 2
+        )
     }
 
     if is_job_cancelled(session, job_id):
@@ -564,15 +750,33 @@ def handle_evaluate(session: Session, msg: dict) -> None:
     risk_metrics = _compute_fragmentation_and_risk_metrics(concepts, edges, concept_doc_sets)
     manual_review = _compute_manual_review_metrics(edges)
     cross_lang_consistency = _compute_cross_lang_consistency(concepts, edges)
+    precision_proxy = _compute_precision_proxy_metrics(concepts, edges)
     active_learning = _compute_active_learning_metrics(session, taxonomy_version_id, collection_id)
     structural["largest_component_ratio"] = (
         graph_connectivity.get("all_concepts", {}).get("largest_component_ratio", 0.0)
+    )
+    structural["largest_component_size"] = (
+        graph_connectivity.get("all_concepts", {}).get("largest_component_size", 0)
+    )
+    structural["connected_concept_count"] = (
+        graph_connectivity.get("all_concepts", {}).get("connected_concept_count", 0)
+    )
+    structural["disconnected_concept_count"] = (
+        graph_connectivity.get("all_concepts", {}).get("disconnected_concept_count", 0)
+    )
+    structural["connected_largest_component_ratio"] = (
+        graph_connectivity.get("all_concepts", {}).get("connected_largest_component_ratio", 0.0)
+    )
+    structural["disconnected_concept_ratio"] = (
+        graph_connectivity.get("all_concepts", {}).get("disconnected_concept_ratio", 0.0)
     )
     structural["hubness"] = graph_connectivity.get("all_concepts", {}).get("hubness", 0.0)
     structural["lexical_noise_rate"] = (
         graph_connectivity.get("all_concepts", {}).get("lexical_noise_rate", 0.0)
     )
     structural["component_count"] = risk_metrics.get("component_count", 0)
+    structural["nontrivial_component_count"] = risk_metrics.get("nontrivial_component_count", 0)
+    structural["isolated_components_count"] = risk_metrics.get("isolated_components_count", 0)
     structural["fragmentation_index"] = risk_metrics.get("fragmentation_index", 0.0)
     structural["small_components_count"] = risk_metrics.get("small_components_count", 0)
     for lang, values in (structural.get("by_language") or {}).items():
@@ -590,7 +794,9 @@ def handle_evaluate(session: Session, msg: dict) -> None:
         f"low_score_edges={risk_metrics.get('low_score_edge_count', 0)}, "
         f"orientation_risk={risk_metrics.get('orientation_risk_count', 0)}, "
         f"manual_disagreement={manual_review.get('manual_disagreement_rate', 0.0):.3f}, "
-        f"cross_lang_consistency={cross_lang_consistency.get('cross_lang_consistency', 1.0):.3f}",
+        f"cross_lang_consistency={cross_lang_consistency.get('cross_lang_consistency', 1.0):.3f}, "
+        f"llm_reject_selected={precision_proxy.get('llm_reject_selected_count', 0)}, "
+        f"generic_label_edges={precision_proxy.get('generic_label_edge_count', 0)}",
     )
 
     # ── Compose quality report ───────────────────────────
@@ -599,6 +805,7 @@ def handle_evaluate(session: Session, msg: dict) -> None:
         graph_connectivity=graph_connectivity,
         risk=risk_metrics,
         manual_review=manual_review,
+        precision_proxy=precision_proxy,
     )
     quality_metrics = {
         "schema_version": 2,
@@ -606,6 +813,7 @@ def handle_evaluate(session: Session, msg: dict) -> None:
         "graph_connectivity": graph_connectivity,
         "edge_confidence": edge_stats,
         "risk": risk_metrics,
+        "precision_proxy": precision_proxy,
         "manual_review": manual_review,
         "cross_lang_consistency": cross_lang_consistency,
         "active_learning": active_learning,
@@ -618,8 +826,7 @@ def handle_evaluate(session: Session, msg: dict) -> None:
     ).first()
     if tv:
         tv.quality_metrics = quality_metrics
-        tv.status = "READY"
-        session.commit()
+        update_taxonomy_status(session, taxonomy_version_id, "READY")
 
     update_job_status(session, job_id, "RUNNING", progress=100)
     add_job_event(

@@ -123,6 +123,10 @@ def _on_message(
     )
 
     session = get_session()
+    handler_completed = False
+    terminal_stage = False
+    job_finalized = False
+    next_stage_published = False
     try:
         resolved_job_type = _resolve_job_type(session, msg, job_id)
         if not resolved_job_type or resolved_job_type not in STAGE_MAP:
@@ -138,6 +142,7 @@ def _on_message(
             )
 
         handler(session, msg)
+        handler_completed = True
 
         # Respect cancellation: do not route or finalize as SUCCESS.
         if job_id and is_job_cancelled(session, job_id):
@@ -162,11 +167,13 @@ def _on_message(
                     delivery_mode=2,
                 ),
             )
+            next_stage_published = True
             log.info(
                 "Published next step → %s (job_type=%s)",
                 next_routing_key, resolved_job_type,
             )
         else:
+            terminal_stage = True
             # Terminal stage — mark job SUCCESS and release collection lock
             if job_id:
                 try:
@@ -179,10 +186,26 @@ def _on_message(
                                   f"Pipeline completed (terminal stage: {method.routing_key})")
                     # Release active_job on collection
                     _release_collection_lock(session, job_id)
+                    job_finalized = True
                 except Exception:
                     log.error("Failed to finalize job %s", job_id, exc_info=True)
 
-        channel.basic_ack(delivery_tag=method.delivery_tag)
+        try:
+            channel.basic_ack(delivery_tag=method.delivery_tag)
+        except Exception as ack_exc:
+            if handler_completed and (
+                (terminal_stage and job_finalized)
+                or next_stage_published
+            ):
+                log.warning(
+                    "Ack failed after completed stage for job %s (terminal=%s, next_published=%s): %s",
+                    job_id,
+                    terminal_stage,
+                    next_stage_published,
+                    ack_exc,
+                )
+                return
+            raise
 
     except Exception as exc:
         session.rollback()

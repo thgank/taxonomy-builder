@@ -66,33 +66,143 @@ def test_edge_rejection_reason_covers_main_and_recovery_paths(monkeypatch):
     }
 
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "for", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "hearst"}},
+        {"hypernym": "for", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "embedding_clustering"}},
         concept_doc_freq,
         0.5,
     ) == "invalid_parent_label"
 
     monkeypatch.setattr(edge_filters, "parent_validity_score", lambda label, _freq: 0.3 if label == "for energy" else 0.9)
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "for energy", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "hearst"}},
+        {"hypernym": "for energy", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "embedding_clustering"}},
         concept_doc_freq,
         0.5,
     ) == "low_parent_validity"
     monkeypatch.setattr(edge_filters, "parent_validity_score", lambda _label, _freq: 0.9)
 
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "energy systems", "hyponym": "kw", "score": 0.9, "evidence": {"method": "hearst"}},
+        {"hypernym": "energy systems", "hyponym": "kw", "score": 0.9, "evidence": {"method": "embedding_clustering"}},
         concept_doc_freq,
         0.5,
     ) == "low_quality_label"
 
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "single", "hyponym": "other", "score": 0.65, "evidence": {"method": "hearst"}},
+        {"hypernym": "attention", "hyponym": "full attention", "score": 0.9, "evidence": {"method": "embedding_clustering"}},
+        {"attention": 8, "full attention": 3},
+        0.5,
+    ) == "low_quality_label"
+
+    assert edge_filters.edge_rejection_reason(
+        {
+            "hypernym": "training tasks",
+            "hyponym": "training",
+            "score": 0.82,
+            "evidence": {"method": "component_bridge", "semantic_similarity": 0.91, "lexical_similarity": 0.5},
+        },
+        {"training tasks": 4, "training": 9},
+        0.5,
+    ) == "generic_anchor_child"
+
+    assert edge_filters.edge_rejection_reason(
+        {
+            "hypernym": "data",
+            "hyponym": "more data",
+            "score": 0.78,
+            "evidence": {"method": "component_bridge", "similarity": 0.78, "semantic_similarity": 0.78, "lexical_similarity": 0.5},
+        },
+        {"data": 12, "more data": 7},
+        0.6,
+        recovery_mode=True,
+    ) == "generic_anchor_parent"
+
+    assert edge_filters.edge_rejection_reason(
+        {
+            "hypernym": "model",
+            "hyponym": "decoder model",
+            "score": 0.76,
+            "evidence": {"method": "embedding_clustering", "similarity": 0.76, "semantic_similarity": 0.76, "lexical_similarity": 0.5},
+        },
+        {"model": 12, "decoder model": 7},
+        0.64,
+    ) is None
+
+    assert edge_filters.edge_rejection_reason(
+        {
+            "hypernym": "model size",
+            "hyponym": "size",
+            "score": 0.78,
+            "evidence": {"method": "component_bridge", "semantic_similarity": 0.80, "lexical_similarity": 0.5},
+        },
+        {"model size": 5, "size": 9},
+        0.5,
+        recovery_mode=True,
+    ) == "reversed_lexical_specialization"
+
+    assert edge_filters.edge_rejection_reason(
+        {
+            "hypernym": "source code",
+            "hyponym": "source models",
+            "score": 0.70,
+            "evidence": {"method": "component_bridge", "semantic_similarity": 0.75, "lexical_similarity": 0.33},
+        },
+        {"source code": 6, "source models": 5},
+        0.5,
+        recovery_mode=True,
+    ) == "related_sibling_edge"
+
+    assert edge_filters.edge_rejection_reason(
+        {
+            "hypernym": "instruction data",
+            "hyponym": "task instruction",
+            "score": 0.70,
+            "evidence": {"method": "component_bridge", "semantic_similarity": 0.75, "lexical_similarity": 0.33},
+        },
+        {"instruction data": 6, "task instruction": 5},
+        0.5,
+        recovery_mode=True,
+    ) == "related_cross_token_edge"
+
+    assert edge_filters.edge_rejection_reason(
+        {
+            "hypernym": "red team",
+            "hyponym": "red teaming",
+            "score": 0.77,
+            "evidence": {"method": "component_bridge", "semantic_similarity": 0.82, "lexical_similarity": 0.33},
+        },
+        {"red team": 6, "red teaming": 5},
+        0.5,
+        recovery_mode=True,
+    ) == "related_nominalization_edge"
+
+    assert edge_filters.edge_rejection_reason(
+        {
+            "hypernym": "rlhf",
+            "hyponym": "turing nlg",
+            "score": 0.72,
+            "evidence": {"method": "embedding_clustering", "semantic_similarity": 0.84, "lexical_similarity": 0.0},
+        },
+        {"rlhf": 8, "turing nlg": 4},
+        0.5,
+    ) == "semantic_only_acronym_parent"
+
+    assert edge_filters.edge_rejection_reason(
+        {
+            "hypernym": "palm",
+            "hyponym": "palm model",
+            "score": 0.72,
+            "evidence": {"method": "embedding_clustering", "semantic_similarity": 0.84, "lexical_similarity": 0.5},
+        },
+        {"palm": 8, "palm model": 4},
+        0.5,
+    ) is None
+
+    assert edge_filters.edge_rejection_reason(
+        {"hypernym": "single", "hyponym": "other", "score": 0.65, "evidence": {"method": "embedding_clustering"}},
         concept_doc_freq,
         0.5,
     ) == "single_to_single"
 
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "word word word word", "hyponym": "x", "score": 0.8, "evidence": {"method": "hearst"}},
+        {"hypernym": "word word word word", "hyponym": "x", "score": 0.8, "evidence": {"method": "embedding_clustering"}},
         concept_doc_freq,
         0.5,
     ) == "parent_too_long"
@@ -102,7 +212,7 @@ def test_edge_rejection_reason_covers_main_and_recovery_paths(monkeypatch):
             "hypernym": "energy systems",
             "hyponym": "battery storage",
             "score": 0.7,
-            "evidence": {"method": "hearst", "semantic_similarity": 0.20, "similarity": 0.0},
+            "evidence": {"method": "embedding_clustering", "semantic_similarity": 0.20, "similarity": 0.0},
         },
         concept_doc_freq,
         0.5,

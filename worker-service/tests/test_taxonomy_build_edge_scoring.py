@@ -14,22 +14,40 @@ def test_percentile_and_edge_method_cover_multiple_shapes():
     assert percentile([], 50) == 0.0
     assert edge_method({"evidence": {"method": "hearst"}}) == "hearst"
     assert edge_method({"evidence": [{"method": "embedding_clustering"}]}) == "embedding_clustering"
+    assert (
+        edge_method(
+            {
+                "evidence": [
+                    {"method": "embedding_clustering"},
+                    {"method": "hearst"},
+                ]
+            }
+        )
+        == "hearst"
+    )
     assert edge_method({"evidence": []}) == "unknown"
 
 
 def test_adaptive_method_thresholds_uses_percentile_for_large_groups():
     pairs = [
-        {"score": 0.91, "evidence": {"method": "hearst"}},
-        {"score": 0.82, "evidence": {"method": "hearst"}},
-        {"score": 0.79, "evidence": {"method": "hearst"}},
-        {"score": 0.75, "evidence": {"method": "hearst"}},
+        {"score": 0.91, "evidence": {"method": "embedding_clustering"}},
+        {"score": 0.82, "evidence": {"method": "embedding_clustering"}},
+        {"score": 0.76, "evidence": {"method": "embedding_clustering"}},
+        {"score": 0.72, "evidence": {"method": "embedding_clustering"}},
         {"score": 0.5, "evidence": {"method": "component_bridge"}},
     ]
 
     thresholds = adaptive_method_thresholds(pairs, base_min_score=0.8, percentile_value=50)
 
-    assert thresholds["hearst"] >= 0.75
-    assert thresholds["component_bridge"] == 0.8
+    assert thresholds["embedding_clustering"] == 0.79
+    assert thresholds["component_bridge"] == 0.56
+
+
+def test_relations_stated_in_the_text_share_one_threshold():
+    # Their score is a probability, so four strong pairs must not raise the bar for the fifth.
+    pairs = [{"score": score, "evidence": {"method": "hearst"}} for score in (0.99, 0.98, 0.97, 0.96, 0.8)]
+
+    assert adaptive_method_thresholds(pairs, base_min_score=0.64, percentile_value=50) == {"hearst": 0.64}
 
 
 def test_edge_min_score_threshold_from_profile_and_blend_scores_work_together():

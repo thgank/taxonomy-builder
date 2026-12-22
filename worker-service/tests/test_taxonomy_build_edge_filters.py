@@ -1,5 +1,7 @@
 from collections import Counter
 
+import pytest
+
 from app.pipeline.taxonomy_build.edge_filters import (
     connectivity_min_score,
     edge_rejection_reason,
@@ -34,11 +36,22 @@ def test_semantic_helpers_extract_best_values_from_evidence():
 
 def test_edge_rejection_reason_covers_invalid_parent_and_low_score_paths():
     concept_doc_freq = {"for": 10, "energy": 10}
-    invalid_parent = {"hypernym": "for", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "hearst"}}
-    weak_score = {"hypernym": "energy", "hyponym": "battery storage", "score": 0.2, "evidence": {"method": "hearst"}}
+    invalid_parent = {"hypernym": "for", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "embedding_clustering"}}
+    weak_score = {"hypernym": "energy", "hyponym": "battery storage", "score": 0.2, "evidence": {"method": "embedding_clustering"}}
 
     assert edge_rejection_reason(invalid_parent, concept_doc_freq, min_score=0.5) == "invalid_parent_label"
     assert edge_rejection_reason(weak_score, concept_doc_freq, min_score=0.5) == "score_below_threshold"
+
+
+@pytest.mark.parametrize("method", ["hearst", "lexical_specialization"])
+def test_relation_stated_in_the_text_is_judged_by_its_score_alone(method):
+    # A guess by similarity would be rejected: rare one-word class, low similarity.
+    edge = {"hypernym": "bird", "hyponym": "owl", "score": 0.7, "evidence": {"method": method, "semantic_similarity": 0.1}}
+
+    assert edge_rejection_reason(edge, {"bird": 1, "owl": 1}, min_score=0.64) is None
+    assert edge_rejection_reason(edge, {"bird": 1, "owl": 1}, min_score=0.75) == "score_below_threshold"
+    edge["evidence"]["method"] = "embedding_clustering"
+    assert edge_rejection_reason(edge, {"bird": 1, "owl": 1}, min_score=0.64) is not None
 
 
 def test_edge_rejection_reason_accepts_recovery_connectivity_cases_and_formats_counts():
