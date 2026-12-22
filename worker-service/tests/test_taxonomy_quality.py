@@ -11,6 +11,13 @@ class TestComputeGraphQuality:
         assert result == {
             "edge_density": 0.0,
             "largest_component_ratio": 0.0,
+            "largest_component_size": 0,
+            "connected_concept_count": 0,
+            "disconnected_concept_count": 0,
+            "connected_component_count": 0,
+            "nontrivial_component_count": 0,
+            "connected_largest_component_ratio": 0.0,
+            "disconnected_concept_ratio": 0.0,
             "hubness": 0.0,
             "lexical_noise_rate": 1.0,
         }
@@ -26,8 +33,33 @@ class TestComputeGraphQuality:
 
         assert result["edge_density"] == 0.75
         assert result["largest_component_ratio"] == 1.0
+        assert result["largest_component_size"] == 4
+        assert result["connected_concept_count"] == 4
+        assert result["disconnected_concept_count"] == 0
+        assert result["connected_component_count"] == 1
+        assert result["nontrivial_component_count"] == 1
+        assert result["connected_largest_component_ratio"] == 1.0
+        assert result["disconnected_concept_ratio"] == 0.0
         assert result["hubness"] == 1.0
         assert result["lexical_noise_rate"] == 0.0
+
+    def test_separates_global_and_connected_subgraph_ratios(self):
+        edges = [
+            {"hypernym": "model", "hyponym": "language model"},
+            {"hypernym": "model", "hyponym": "reward model"},
+            {"hypernym": "data", "hyponym": "training data"},
+        ]
+
+        result = compute_graph_quality(edges, total_concepts=10)
+
+        assert result["largest_component_ratio"] == 0.3
+        assert result["largest_component_size"] == 3
+        assert result["connected_concept_count"] == 5
+        assert result["disconnected_concept_count"] == 5
+        assert result["connected_component_count"] == 2
+        assert result["nontrivial_component_count"] == 2
+        assert result["connected_largest_component_ratio"] == 0.6
+        assert result["disconnected_concept_ratio"] == 0.5
 
 
 class TestEvaluateQualityGate:

@@ -5,7 +5,10 @@ from collections import defaultdict
 from difflib import SequenceMatcher
 from typing import Callable
 
+import numpy as np
+
 from app.config import config
+from app.pipeline.embedding_client import encode_texts
 from app.pipeline.taxonomy_text import is_low_quality_label, tokenize
 
 _DIR_PATTERNS = (
@@ -299,11 +302,7 @@ def bridge_components(
     unique_reps = list(dict.fromkeys(reps))
     if len(unique_reps) >= 2:
         try:
-            from sentence_transformers import SentenceTransformer
-            import numpy as np
-
-            model = SentenceTransformer("paraphrase-multilingual-MiniLM-L12-v2")
-            vectors = model.encode(unique_reps, show_progress_bar=False, normalize_embeddings=True)
+            vectors = encode_texts(unique_reps)
             for i in range(len(unique_reps)):
                 for j in range(i + 1, len(unique_reps)):
                     sim = float(np.dot(vectors[i], vectors[j]))

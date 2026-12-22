@@ -3,6 +3,34 @@ Central configuration — loaded from environment variables.
 """
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_env_file(path: Path) -> None:
+    if not path.exists():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+def _default_storage_path() -> str:
+    return str(REPO_ROOT / "data" / "uploads")
+
+
+_load_env_file(REPO_ROOT / ".env")
 
 
 @dataclass(frozen=True)
@@ -20,7 +48,7 @@ class Config:
     )
 
     # Storage
-    storage_path: str = os.getenv("STORAGE_PATH", "./data/uploads")
+    storage_path: str = os.getenv("STORAGE_PATH", _default_storage_path())
     allow_plaintext_fallback: bool = (
         os.getenv("ALLOW_PLAINTEXT_FALLBACK", "false").lower() == "true"
     )
@@ -120,8 +148,14 @@ class Config:
     orientation_sanity_max_rewrites: int = int(
         os.getenv("ORIENTATION_SANITY_MAX_REWRITES", "8")
     )
+    connectivity_repair_enabled: bool = (
+        os.getenv("CONNECTIVITY_REPAIR_ENABLED", "true").lower() == "true"
+    )
+    anchor_bridging_enabled: bool = (
+        os.getenv("ANCHOR_BRIDGING_ENABLED", "true").lower() == "true"
+    )
     root_consolidation_enabled: bool = (
-        os.getenv("ROOT_CONSOLIDATION_ENABLED", "true").lower() == "true"
+        os.getenv("ROOT_CONSOLIDATION_ENABLED", "false").lower() == "true"
     )
     root_consolidation_min_similarity: float = float(
         os.getenv("ROOT_CONSOLIDATION_MIN_SIMILARITY", "0.18")
@@ -132,6 +166,9 @@ class Config:
     hearst_trigger_fallback_enabled: bool = (
         os.getenv("HEARST_TRIGGER_FALLBACK_ENABLED", "true").lower() == "true"
     )
+    coverage_recovery_enabled: bool = (
+        os.getenv("COVERAGE_RECOVERY_ENABLED", "false").lower() == "true"
+    )
     adaptive_thresholds_enabled: bool = (
         os.getenv("ADAPTIVE_THRESHOLDS_ENABLED", "true").lower() == "true"
     )
@@ -140,11 +177,91 @@ class Config:
         os.getenv("THRESHOLD_PROFILE_GLOBAL_FALLBACK", "true").lower() == "true"
     )
 
+    # Embedding backend
+    embedding_backend: str = os.getenv("EMBEDDING_BACKEND", "sentence_transformers")
+    embedding_model_name: str = os.getenv(
+        "EMBEDDING_MODEL_NAME",
+        "paraphrase-multilingual-MiniLM-L12-v2",
+    )
+    embedding_batch_size: int = int(os.getenv("EMBEDDING_BATCH_SIZE", "32"))
+    embedding_normalize: bool = os.getenv("EMBEDDING_NORMALIZE", "true").lower() == "true"
+
+    # LLM edge judge
+    llm_edge_judge_enabled: bool = (
+        os.getenv("LLM_EDGE_JUDGE_ENABLED", "false").lower() == "true"
+    )
+    llm_base_url: str = os.getenv("LLM_BASE_URL", "http://localhost:8000/v1")
+    llm_api_key: str = os.getenv("LLM_API_KEY", "local-dev-key")
+    llm_model: str = os.getenv("LLM_MODEL", "Qwen3.5-4B")
+    llm_timeout_seconds: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "45"))
+    llm_max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "256"))
+    llm_temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.0"))
+    llm_top_p: float = float(os.getenv("LLM_TOP_P", "1.0"))
+    llm_max_candidates_per_job: int = int(os.getenv("LLM_MAX_CANDIDATES_PER_JOB", "24"))
+    llm_min_risk_score: float = float(os.getenv("LLM_MIN_RISK_SCORE", "0.45"))
+    llm_near_threshold_margin: float = float(os.getenv("LLM_NEAR_THRESHOLD_MARGIN", "0.08"))
+    llm_prompt_evidence_top_k: int = int(os.getenv("LLM_PROMPT_EVIDENCE_TOP_K", "4"))
+    llm_score_blend_alpha: float = float(os.getenv("LLM_SCORE_BLEND_ALPHA", "0.25"))
+    llm_accept_confidence: float = float(os.getenv("LLM_ACCEPT_CONFIDENCE", "0.70"))
+    llm_reverse_confidence: float = float(os.getenv("LLM_REVERSE_CONFIDENCE", "0.80"))
+    llm_reject_confidence: float = float(os.getenv("LLM_REJECT_CONFIDENCE", "0.75"))
+    repair_edge_llm_gate_enabled: bool = (
+        os.getenv("REPAIR_EDGE_LLM_GATE_ENABLED", "true").lower() == "true"
+    )
+    repair_edge_require_llm_accept: bool = (
+        os.getenv("REPAIR_EDGE_REQUIRE_LLM_ACCEPT", "false").lower() == "true"
+    )
+    repair_edge_min_score_without_llm: float = float(
+        os.getenv("REPAIR_EDGE_MIN_SCORE_WITHOUT_LLM", "0.68")
+    )
+    repair_edge_min_semantic_without_llm: float = float(
+        os.getenv("REPAIR_EDGE_MIN_SEMANTIC_WITHOUT_LLM", "0.72")
+    )
+    repair_edge_min_score_with_soft_llm_reject: float = float(
+        os.getenv("REPAIR_EDGE_MIN_SCORE_WITH_SOFT_LLM_REJECT", "0.74")
+    )
+    repair_edge_min_semantic_with_soft_llm_reject: float = float(
+        os.getenv("REPAIR_EDGE_MIN_SEMANTIC_WITH_SOFT_LLM_REJECT", "0.80")
+    )
+    repair_edge_strong_reject_confidence: float = float(
+        os.getenv("REPAIR_EDGE_STRONG_REJECT_CONFIDENCE", "0.92")
+    )
+    repair_edge_strong_reject_categories: tuple[str, ...] = tuple(
+        x.strip().lower()
+        for x in os.getenv(
+            "REPAIR_EDGE_STRONG_REJECT_CATEGORIES",
+            "paper_artifact,evaluation_artifact,generic_label,attribute,part_of",
+        ).split(",")
+        if x.strip()
+    )
+    repair_edge_low_trust_methods: tuple[str, ...] = tuple(
+        x.strip().lower()
+        for x in os.getenv(
+            "REPAIR_EDGE_LOW_TRUST_METHODS",
+            "component_anchor_bridge,connectivity_repair_fallback,component_bridge",
+        ).split(",")
+        if x.strip()
+    )
+
     # Edge ranker
     edge_ranker_enabled: bool = os.getenv("EDGE_RANKER_ENABLED", "false").lower() == "true"
     edge_ranker_model_path: str = os.getenv("EDGE_RANKER_MODEL_PATH", "./data/models/edge_ranker.joblib")
     edge_ranker_blend_alpha: float = float(os.getenv("EDGE_RANKER_BLEND_ALPHA", "0.45"))
     edge_ranker_min_confidence: float = float(os.getenv("EDGE_RANKER_MIN_CONFIDENCE", "0.40"))
+    enable_hypernym_ranker: bool = (
+        os.getenv("ENABLE_HYPERNYM_RANKER", "false").lower() == "true"
+    )
+    hypernym_ranker_model_path: str = os.getenv(
+        "HYPERNYM_RANKER_MODEL_PATH",
+        "./data/models/hypernym_ranker.joblib",
+    )
+    hypernym_ranker_min_score: float = float(
+        os.getenv("HYPERNYM_RANKER_MIN_SCORE", "0.60")
+    )
+    hypernym_ranker_top_k: int = int(os.getenv("HYPERNYM_RANKER_TOP_K", "8"))
+    hypernym_ranker_require_family_compatibility: bool = (
+        os.getenv("HYPERNYM_RANKER_REQUIRE_FAMILY_COMPATIBILITY", "true").lower() == "true"
+    )
 
     # Retrieval-augmented evidence for linking
     evidence_linking_enabled: bool = (
@@ -170,11 +287,8 @@ class Config:
     per_lang_min_coverage: float = float(os.getenv("PER_LANG_MIN_COVERAGE", "0.45"))
 
     # Global edge selector (Phase 2 architecture)
-    global_selector_enabled: bool = (
-        os.getenv("GLOBAL_SELECTOR_ENABLED", "true").lower() == "true"
-    )
     selector_include_rejected_candidates: bool = (
-        os.getenv("SELECTOR_INCLUDE_REJECTED_CANDIDATES", "true").lower() == "true"
+        os.getenv("SELECTOR_INCLUDE_REJECTED_CANDIDATES", "false").lower() == "true"
     )
     selector_score_floor: float = float(os.getenv("SELECTOR_SCORE_FLOOR", "0.58"))
     selector_min_bridge_score: float = float(os.getenv("SELECTOR_MIN_BRIDGE_SCORE", "0.54"))
@@ -182,6 +296,105 @@ class Config:
     selector_connectivity_bonus: float = float(os.getenv("SELECTOR_CONNECTIVITY_BONUS", "0.16"))
     selector_orphan_bonus: float = float(os.getenv("SELECTOR_ORPHAN_BONUS", "0.08"))
     selector_max_edges_factor: float = float(os.getenv("SELECTOR_MAX_EDGES_FACTOR", "0.90"))
+    global_selector_enabled: bool = (
+        os.getenv("GLOBAL_SELECTOR_ENABLED", "false").lower() == "true"
+    )
+
+    # Stage C global taxonomy optimizer
+    enable_stage_c_global_optimizer: bool = (
+        os.getenv("ENABLE_STAGE_C_GLOBAL_OPTIMIZER", "false").lower() == "true"
+    )
+    stage_c_objective_enabled: bool = (
+        os.getenv("STAGE_C_OBJECTIVE_ENABLED", "true").lower() == "true"
+    )
+    stage_c_specific_parent_promotion_enabled: bool = (
+        os.getenv("STAGE_C_SPECIFIC_PARENT_PROMOTION_ENABLED", "true").lower() == "true"
+    )
+    stage_c_repair_budget: int = int(os.getenv("STAGE_C_REPAIR_BUDGET", "6"))
+    stage_c_llm_repair_budget: int = int(os.getenv("STAGE_C_LLM_REPAIR_BUDGET", "8"))
+    stage_c_generic_edge_ratio_target: float = float(
+        os.getenv("STAGE_C_GENERIC_EDGE_RATIO_TARGET", "0.30")
+    )
+    stage_c_low_trust_ratio_target: float = float(
+        os.getenv("STAGE_C_LOW_TRUST_RATIO_TARGET", "0.08")
+    )
+    stage_c_beam_width: int = int(os.getenv("STAGE_C_BEAM_WIDTH", "24"))
+    stage_c_max_candidate_pool: int = int(os.getenv("STAGE_C_MAX_CANDIDATE_POOL", "500"))
+    stage_c_min_edge_score: float = float(os.getenv("STAGE_C_MIN_EDGE_SCORE", "0.58"))
+    stage_c_min_ranker_score: float = float(os.getenv("STAGE_C_MIN_RANKER_SCORE", "0.60"))
+    stage_c_llm_cluster_planner_enabled: bool = (
+        os.getenv("STAGE_C_LLM_CLUSTER_PLANNER_ENABLED", "false").lower() == "true"
+    )
+    stage_c_llm_planner_max_units: int = int(os.getenv("STAGE_C_LLM_PLANNER_MAX_UNITS", "3"))
+    stage_c_llm_planner_timeout_seconds: float = float(
+        os.getenv("STAGE_C_LLM_PLANNER_TIMEOUT_SECONDS", "120")
+    )
+    stage_c_llm_planner_terms_per_request: int = int(
+        os.getenv("STAGE_C_LLM_PLANNER_TERMS_PER_REQUEST", "16")
+    )
+    stage_c_llm_planner_components_per_request: int = int(
+        os.getenv("STAGE_C_LLM_PLANNER_COMPONENTS_PER_REQUEST", "6")
+    )
+    stage_c_llm_planner_existing_edges_per_request: int = int(
+        os.getenv("STAGE_C_LLM_PLANNER_EXISTING_EDGES_PER_REQUEST", "40")
+    )
+    stage_c_llm_planner_max_batches: int = int(
+        os.getenv("STAGE_C_LLM_PLANNER_MAX_BATCHES", "6")
+    )
+    stage_c_llm_validate_planned_edges_enabled: bool = (
+        os.getenv("STAGE_C_LLM_VALIDATE_PLANNED_EDGES_ENABLED", "true").lower() == "true"
+    )
+    stage_c_llm_validate_min_confidence: float = float(
+        os.getenv("STAGE_C_LLM_VALIDATE_MIN_CONFIDENCE", "0.80")
+    )
+
+    # Synthetic parent induction is an experimental deterministic coverage stage.
+    synthetic_parent_induction_enabled: bool = (
+        os.getenv("SYNTHETIC_PARENT_INDUCTION_ENABLED", "false").lower() == "true"
+    )
+    synthetic_parent_min_children: int = int(
+        os.getenv("SYNTHETIC_PARENT_MIN_CHILDREN", "2")
+    )
+    synthetic_parent_max_parents: int = int(
+        os.getenv("SYNTHETIC_PARENT_MAX_PARENTS", "8")
+    )
+    synthetic_parent_max_children_per_parent: int = int(
+        os.getenv("SYNTHETIC_PARENT_MAX_CHILDREN_PER_PARENT", "6")
+    )
+    synthetic_parent_min_child_score: float = float(
+        os.getenv("SYNTHETIC_PARENT_MIN_CHILD_SCORE", "0.40")
+    )
+    synthetic_parent_docfreq_score_floor: float = float(
+        os.getenv("SYNTHETIC_PARENT_DOCFREQ_SCORE_FLOOR", "0.32")
+    )
+    synthetic_parent_docfreq_min_child_df: int = int(
+        os.getenv("SYNTHETIC_PARENT_DOCFREQ_MIN_CHILD_DF", "5")
+    )
+    synthetic_parent_global_root_enabled: bool = (
+        os.getenv("SYNTHETIC_PARENT_GLOBAL_ROOT_ENABLED", "true").lower() == "true"
+    )
+    synthetic_parent_global_root_label: str = os.getenv(
+        "SYNTHETIC_PARENT_GLOBAL_ROOT_LABEL",
+        "machine learning concept",
+    )
+    synthetic_parent_attach_existing_roots: bool = (
+        os.getenv("SYNTHETIC_PARENT_ATTACH_EXISTING_ROOTS", "true").lower() == "true"
+    )
+    synthetic_parent_max_existing_roots: int = int(
+        os.getenv("SYNTHETIC_PARENT_MAX_EXISTING_ROOTS", "8")
+    )
+
+    # Generic single-token anchors are useful as roots but too risky as free-form concepts.
+    generic_anchor_min_doc_freq: int = int(os.getenv("GENERIC_ANCHOR_MIN_DOC_FREQ", "4"))
+    generic_anchor_min_quality_score: float = float(
+        os.getenv("GENERIC_ANCHOR_MIN_QUALITY_SCORE", "0.68")
+    )
+    generic_anchor_parent_min_doc_freq: int = int(
+        os.getenv("GENERIC_ANCHOR_PARENT_MIN_DOC_FREQ", "4")
+    )
+    generic_anchor_parent_min_score: float = float(
+        os.getenv("GENERIC_ANCHOR_PARENT_MIN_SCORE", "0.72")
+    )
 
     # Logging
     log_level: str = os.getenv("LOG_LEVEL", "INFO")

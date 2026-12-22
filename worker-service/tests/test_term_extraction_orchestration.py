@@ -92,6 +92,54 @@ def test_quality_filter_terms_keeps_only_meaningful_high_quality_terms(monkeypat
     assert doc_freq["grid storage"] == 2
 
 
+def test_quality_filter_terms_recovers_supported_domain_head_anchors(monkeypatch):
+    monkeypatch.setattr(
+        term_extraction,
+        "compute_term_doc_freq",
+        lambda terms, chunks: {
+            "data": 5,
+            "preference data": 3,
+            "instruction data": 3,
+            "choices": 5,
+            "answer choices": 3,
+            "choice qa": 3,
+        },
+    )
+    monkeypatch.setattr(term_extraction, "normalize_score_map", lambda scores: scores)
+    monkeypatch.setattr(term_extraction, "suppress_subsumed_single_tokens", lambda scores, df: scores)
+    monkeypatch.setattr(term_extraction, "load_spacy", lambda lang: None)
+    monkeypatch.setattr(term_extraction, "is_functional_phrase", lambda term, lang, nlp: False)
+    monkeypatch.setattr(term_extraction, "candidate_quality_score", lambda *_args, **_kwargs: 0.56)
+
+    filtered, _doc_freq = term_extraction._quality_filter_terms(
+        {
+            "data": 0.7,
+            "preference data": 0.8,
+            "instruction data": 0.8,
+            "choices": 0.7,
+            "answer choices": 0.8,
+            "choice qa": 0.8,
+        },
+        [SimpleNamespace(document_id=f"d{i}") for i in range(5)],
+        {
+            "data": ("en", 0.7),
+            "preference data": ("en", 0.8),
+            "instruction data": ("en", 0.8),
+            "choices": ("en", 0.7),
+            "answer choices": ("en", 0.8),
+            "choice qa": ("en", 0.8),
+        },
+        dominant_lang="en",
+        min_doc_freq=2,
+        min_quality_score=0.5,
+    )
+
+    assert "data" in filtered
+    assert "choices" not in filtered
+    assert "answer choices" not in filtered
+    assert "choice qa" not in filtered
+
+
 def test_handle_terms_returns_early_when_no_chunks(monkeypatch):
     events = []
     updates = []

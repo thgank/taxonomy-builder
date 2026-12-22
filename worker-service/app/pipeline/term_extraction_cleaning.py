@@ -19,6 +19,102 @@ from app.pipeline.term_extraction_constants import (
     UNIT_OR_TECH_TOKENS,
 )
 
+DOCUMENT_ARTIFACT_TERMS = {
+    "appendix",
+    "conference paper",
+    "figure",
+    "fig",
+    "paper",
+    "section",
+    "see appendix",
+    "table",
+}
+EVALUATION_FRAGMENT_TERMS = {
+    "answer choices",
+    "choice qa",
+    "correct answer",
+    "decision making",
+    "dev test",
+    "glue leaderboard",
+    "mt bench",
+    "per dataset",
+    "outperforms bert",
+    "shot evaluation",
+    "shot exemplars",
+    "shot setting",
+    "success rate",
+    "test time",
+    "validation set",
+    "win rate",
+    "wmt english",
+}
+CONTEXTUAL_PREFIXES = {"each", "every", "any"}
+CONTEXTUAL_PHRASES = {
+    "all tasks",
+    "full attention",
+    "how much",
+    "human performance",
+    "masked out",
+    "modeling objective",
+    "only",
+    "original input",
+    "original sequence",
+    "right context",
+    "scaled dot",
+    "sentence embed",
+}
+CONTEXTUAL_MODIFIER_PREFIXES = {
+    "all",
+    "full",
+    "generated",
+    "human",
+    "left",
+    "masked",
+    "original",
+    "right",
+    "unlabeled",
+}
+WEAK_SINGLE_ANCHORS = {
+    "answer",
+    "attention",
+    "choice",
+    "choices",
+    "context",
+    "data",
+    "dataset",
+    "datasets",
+    "figure",
+    "input",
+    "model",
+    "objective",
+    "output",
+    "performance",
+    "result",
+    "results",
+    "sequence",
+    "task",
+    "tasks",
+    "target",
+    "test",
+    "text",
+    "token",
+    "tokens",
+    "training",
+    "word",
+}
+GENERIC_ANCHOR_FLAG = "weak_single_anchor"
+CONTROLLED_DOMAIN_ANCHORS = {
+    "data",
+    "feedback",
+    "instruction",
+    "model",
+    "preference",
+    "prompt",
+    "reasoning",
+    "reward",
+    "thought",
+}
+
 
 def compile_term_pattern(term: str) -> re.Pattern:
     return re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", re.IGNORECASE | re.UNICODE)
@@ -39,9 +135,49 @@ def is_noise_token(token: str) -> bool:
     return False
 
 
+def concept_quality_flags(term: str) -> set[str]:
+    t = " ".join(term.lower().strip().split())
+    tokens = [x.lower() for x in TOKEN_RE.findall(t)]
+    flags: set[str] = set()
+    if not t or not tokens:
+        flags.add("empty")
+        return flags
+    if t in DOCUMENT_ARTIFACT_TERMS:
+        flags.add("document_artifact")
+    if t in EVALUATION_FRAGMENT_TERMS or any(t.startswith(f"{verb} ") for verb in ("outperforms", "underperforms")):
+        flags.add("evaluation_artifact")
+    if t in CONTEXTUAL_PHRASES or tokens[0] in CONTEXTUAL_PREFIXES:
+        flags.add("contextual_phrase")
+    if (
+        len(tokens) >= 2
+        and tokens[0] in CONTEXTUAL_MODIFIER_PREFIXES
+        and tokens[-1] in WEAK_SINGLE_ANCHORS
+    ):
+        flags.add("contextual_phrase")
+    if len(tokens) == 1 and tokens[0] in WEAK_SINGLE_ANCHORS:
+        flags.add("weak_single_anchor")
+    if len(tokens) >= 2 and tokens[-1] in {"answer", "figure", "appendix", "paper", "table"}:
+        flags.add("document_artifact")
+    if tokens[-1] in {"embed", "dot", "out"}:
+        flags.add("truncated_fragment")
+    return flags
+
+
+def has_hard_concept_flags(term: str) -> bool:
+    return bool(concept_quality_flags(term) - {GENERIC_ANCHOR_FLAG})
+
+
+def is_generic_anchor_term(term: str) -> bool:
+    flags = concept_quality_flags(term)
+    return GENERIC_ANCHOR_FLAG in flags and not (flags - {GENERIC_ANCHOR_FLAG})
+
+
 def is_noise_term(term: str, nlp_model: Any = None) -> bool:
     t = term.lower().strip()
     if not t or len(t) < 2:
+        return True
+    hard_quality_flags = concept_quality_flags(t) - {GENERIC_ANCHOR_FLAG}
+    if hard_quality_flags:
         return True
     if t in BAD_TERM_PHRASES or any(phrase in t for phrase in BAD_TERM_PHRASES if " " in phrase):
         return True
@@ -149,4 +285,3 @@ def normalize_term(term: str, nlp_model: Any = None) -> str | None:
     if is_noise_term(term, nlp_model):
         return None
     return term
-

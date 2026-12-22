@@ -43,6 +43,14 @@ def method_weight(method: str) -> float:
         return 0.60
     if m == "embedding_clustering_relaxed":
         return 0.56
+    if m == "lexical_specialization":
+        return 0.68
+    if m == "domain_head_parent":
+        return 0.70
+    if m == "family_backbone":
+        return 0.74
+    if m == "backbone_root":
+        return 0.76
     if m == "component_bridge":
         return 0.58
     if m == "orphan_safe_link":

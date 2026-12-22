@@ -12,19 +12,35 @@ from app.pipeline.taxonomy_build.edge_filters import (
 )
 from app.pipeline.taxonomy_build.edge_scoring import (
     adaptive_bridge_budget,
-    blend_scores,
     edge_min_score,
     threshold_from_profile,
 )
 from app.pipeline.taxonomy_build.build_generation import (
+    _ranker_blend_alpha,
     build_candidate_log,
     extract_edge_features,
     predict_ranker_score,
 )
+from app.pipeline.taxonomy_build.assembly_constraints import allow_cross_family_edge
+from app.pipeline.taxonomy_build.assembly_constraints import allow_low_trust_repair_edge
+from app.pipeline.taxonomy_build.hypernym_scorer import score_hypernym_candidate
 from app.pipeline.taxonomy_build.graph_metrics import edge_key
+from app.pipeline.taxonomy_build.llm_edge_judge import apply_llm_to_candidates, should_force_accept
 from app.pipeline.taxonomy_build.pair_ops import compute_pair_cooccurrence
 from app.pipeline.taxonomy_linking import bridge_components, safe_link_orphans
 from app.pipeline.taxonomy_quality import compute_graph_quality
+
+
+LLM_SKIP_CONNECTIVITY_STAGES = (
+    "component_bridging_pass_",
+    "anchor_bridging",
+    "connectivity_repair",
+)
+
+
+def _should_apply_llm_for_stage(stage: str) -> bool:
+    normalized = (stage or "").strip().lower()
+    return not any(normalized.startswith(prefix) for prefix in LLM_SKIP_CONNECTIVITY_STAGES)
 
 
 def _accept_new_edges(
@@ -41,6 +57,11 @@ def _accept_new_edges(
     deferred_keys = {edge_key(e) for e in state.connectivity_candidate_pool}
     parent_degree: dict[str, int] = Counter(e["hypernym"] for e in current_pairs)
     cooc_support = compute_pair_cooccurrence(ctx.chunks, ctx.concept_labels)
+    scored_candidates: list[dict] = []
+    low_trust_methods = {
+        str(method).strip().lower()
+        for method in getattr(ctx.settings, "repair_edge_low_trust_methods", ())
+    }
     for e in new_pairs:
         key = edge_key(e)
         if key in existing_keys:
@@ -61,15 +82,23 @@ def _accept_new_edges(
             + (0.10 * float(features.get("cooccurrence_support", 0.0)))
         )
         ranker_score = predict_ranker_score(ctx, features)
-        if ranker_score is not None and ranker_score < ctx.settings.edge_ranker_min_confidence:
+        min_ranker_score = (
+            float(getattr(ctx.settings, "hypernym_ranker_min_score", 0.60))
+            if getattr(ctx.settings, "enable_hypernym_ranker", False)
+            else float(getattr(ctx.settings, "edge_ranker_min_confidence", 0.40))
+        )
+        if ranker_score is not None and ranker_score < min_ranker_score:
             ranker_score = None
         base_score = float(e.get("score", 0.0))
+        method = str(features.get("method", "unknown"))
         e["score"] = round(
-            blend_scores(
+            score_hypernym_candidate(
+                method=method,
                 base_score=base_score,
+                features=features,
                 ranker_score=ranker_score,
                 evidence_score=evidence_score if ctx.settings.evidence_linking_enabled else None,
-                ranker_alpha=ctx.settings.edge_ranker_blend_alpha,
+                ranker_alpha=_ranker_blend_alpha(ctx),
                 evidence_alpha=0.12,
             ),
             4,
@@ -80,8 +109,107 @@ def _accept_new_edges(
             ev["lexical_similarity"] = round(float(features.get("lexical_similarity", 0.0) or 0.0), 4)
             ev["cooccurrence_support"] = round(float(features.get("cooccurrence_support", 0.0) or 0.0), 4)
             ev["parent_validity"] = round(float(features.get("parent_validity", 0.0) or 0.0), 4)
+            if ranker_score is not None:
+                ev["ranker_score"] = round(float(ranker_score), 4)
+            if ctx.settings.evidence_linking_enabled and evidence_score is not None:
+                ev["evidence_score"] = round(float(evidence_score), 4)
             e["evidence"] = ev
         reason = edge_rejection_reason(e, ctx.concept_doc_freq, min_score, recovery_mode=recovery_mode)
+        if (
+            reason is None
+            and getattr(ctx.settings, "enable_hypernym_ranker", False)
+            and recovery_mode
+            and method.lower() in low_trust_methods
+        ):
+            allowed, repair_reason = allow_low_trust_repair_edge(
+                ctx,
+                parent=str(e.get("hypernym", "") or ""),
+                child=str(e.get("hyponym", "") or ""),
+                method=method,
+                features=features,
+                ranker_score=ranker_score,
+            )
+            if not allowed:
+                reason = repair_reason or "low_trust_ranker_gate"
+        if reason is None and not allow_cross_family_edge(
+            ctx,
+            str(e.get("hypernym", "") or ""),
+            str(e.get("hyponym", "") or ""),
+            method=method,
+            score=float(e.get("score", 0.0) or 0.0),
+            features=features,
+            ranker_score=ranker_score,
+        ):
+            reason = "family_incompatible_repair"
+        scored_candidates.append(
+            {
+                "edge": e,
+                "features": features,
+                "min_score": float(min_score),
+                "ranker_score": ranker_score,
+                "evidence_score": evidence_score,
+                "final_score": float(e.get("score", 0.0) or 0.0),
+                "rejection_reason": reason,
+            }
+        )
+
+    if (
+        bool(getattr(ctx.settings, "llm_edge_judge_enabled", False))
+        and scored_candidates
+        and _should_apply_llm_for_stage(stage)
+    ):
+        llm_applied = apply_llm_to_candidates(
+            ctx,
+            scored_candidates,
+            extra_existing_keys=set(existing_keys),
+        )
+        if llm_applied:
+            add_job_event(
+                ctx.session,
+                ctx.job_id,
+                "INFO",
+                f"LLM edge judge scored {llm_applied} {stage} candidate relations",
+            )
+    elif bool(getattr(ctx.settings, "llm_edge_judge_enabled", False)) and scored_candidates:
+        add_job_event(
+            ctx.session,
+            ctx.job_id,
+            "INFO",
+            f"LLM edge judge skipped for {len(scored_candidates)} {stage} connectivity candidate relations",
+        )
+
+    for item in scored_candidates:
+        e = item["edge"]
+        features = item["features"]
+        min_score = float(item["min_score"])
+        ranker_score = item["ranker_score"]
+        evidence_score = item["evidence_score"]
+        if item.get("llm_reversed"):
+            llm_features = {k: v for k, v in features.items() if str(k).startswith("llm_")}
+            features = extract_edge_features(ctx, e, cooc_support, parent_degree)
+            features.update(llm_features)
+            item["features"] = features
+            min_score = edge_min_score(e, state.min_edge_accept_score, state.method_thresholds)
+            if ctx.settings.adaptive_thresholds_enabled:
+                min_score = threshold_from_profile(
+                    ctx.threshold_profile,
+                    method=str(features.get("method", "unknown")),
+                    lang=str(features.get("lang", "")),
+                    fallback=min_score,
+                )
+            evidence_score = (
+                (0.65 * float(features.get("semantic_similarity", 0.0)))
+                + (0.25 * float(features.get("lexical_similarity", 0.0)))
+                + (0.10 * float(features.get("cooccurrence_support", 0.0)))
+            )
+            item["min_score"] = float(min_score)
+            item["evidence_score"] = evidence_score
+        key = edge_key(e)
+        reason = item.get("rejection_reason")
+        if reason is None and not item.get("llm_forced_reject"):
+            reason = edge_rejection_reason(e, ctx.concept_doc_freq, min_score, recovery_mode=recovery_mode)
+        if should_force_accept(item, reason):
+            reason = None
         if reason:
             if ctx.settings.global_selector_enabled and reason in soft_reject_reasons:
                 if key not in deferred_keys:
@@ -122,11 +250,14 @@ def _accept_new_edges(
 
 def apply_connectivity_expansion(ctx: BuildContext, state: BuildState) -> None:
     if ctx.settings.orphan_linking_enabled:
+        orphan_budget = ctx.settings.orphan_link_max_links
+        if getattr(ctx, "backbone_roots", ()):
+            orphan_budget = min(orphan_budget, max(4, len(ctx.backbone_roots) * 2))
         orphan_links = safe_link_orphans(
             state.unique_pairs,
             ctx.concept_labels,
             threshold=ctx.settings.orphan_link_threshold,
-            max_links=ctx.settings.orphan_link_max_links,
+            max_links=orphan_budget,
             parent_validator=lambda lbl: parent_validity_score(lbl, ctx.concept_doc_freq),
             concept_doc_freq=ctx.concept_doc_freq,
             concept_scores=ctx.concept_scores,
@@ -153,7 +284,7 @@ def apply_connectivity_expansion(ctx: BuildContext, state: BuildState) -> None:
         )
 
         interim_quality = compute_graph_quality(state.unique_pairs, len(ctx.concepts))
-        if interim_quality["largest_component_ratio"] < 0.20:
+        if interim_quality["largest_component_ratio"] < 0.20 and not getattr(ctx, "backbone_roots", ()):
             second_threshold = max(0.50, ctx.settings.orphan_link_threshold - 0.06)
             second_links = safe_link_orphans(
                 state.unique_pairs,
@@ -219,6 +350,8 @@ def _run_component_bridging(ctx: BuildContext, state: BuildState) -> None:
             current_lcr=interim_quality["largest_component_ratio"],
             target_lcr=ctx.settings.target_largest_component_ratio,
         )
+        if getattr(ctx, "backbone_roots", ()):
+            bridge_budget = min(bridge_budget, max(4, len(ctx.backbone_roots) * 2))
         bridges = bridge_components(
             state.unique_pairs,
             threshold=effective_bridge_threshold,
@@ -289,7 +422,10 @@ def _run_anchor_bridging(ctx: BuildContext, state: BuildState) -> None:
         concept_labels=ctx.concept_labels,
         concept_doc_freq=ctx.concept_doc_freq,
         target_lcr=ctx.settings.target_largest_component_ratio,
-        max_links=ctx.settings.anchor_bridge_max_links,
+        max_links=min(
+            ctx.settings.anchor_bridge_max_links,
+            max(4, len(getattr(ctx, "backbone_roots", ())) * 2) if getattr(ctx, "backbone_roots", ()) else ctx.settings.anchor_bridge_max_links,
+        ),
     )
     dropped_parent_cap = 0
     current_parent_degree: dict[str, int] = Counter(e["hypernym"] for e in state.unique_pairs)

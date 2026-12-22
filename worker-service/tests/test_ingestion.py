@@ -3,6 +3,7 @@ Unit tests for ingestion — chunking logic.
 """
 from app.pipeline.ingestion import (
     _clean_extracted_text,
+    _is_structural_noise_chunk,
     _merge_short_chunks,
     split_into_chunks,
 )
@@ -61,6 +62,25 @@ class TestCleanExtractedText:
         assert "\x00" not in cleaned
         assert "Alpha Beta" in cleaned
         assert "\n\n\n" not in cleaned
+
+    def test_normalizes_pdf_layout_noise_ligatures_and_wrapped_lines(self):
+        text = (
+            "9\n1\n0\n2\nv\ni\nX\nr\na\n"
+            "Recent work has demon-\nstrated strong efﬁciency gains.\n"
+            "(cid:80) should disappear.\n"
+        )
+
+        cleaned = _clean_extracted_text(text)
+
+        assert "v i X r a" not in cleaned
+        assert "demonstrated" in cleaned
+        assert "efficiency" in cleaned
+        assert "(cid:" not in cleaned
+
+    def test_structural_noise_chunk_detection_catches_contents_and_reference_lists(self):
+        assert _is_structural_noise_chunk("Contents 1 Introduction 2 Approach 3 Results") is True
+        assert _is_structural_noise_chunk("[1] Ref one [2] Ref two [3] Ref three") is True
+        assert _is_structural_noise_chunk("Attention mechanisms improve translation quality.") is False
 
 
 class TestMergeShortChunks:

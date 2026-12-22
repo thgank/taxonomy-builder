@@ -1,7 +1,10 @@
 from types import SimpleNamespace
 import uuid
 
+from app.pipeline.llm_client import LlmEdgeJudgment
 from app.pipeline.taxonomy_build import build_generation
+from app.pipeline.taxonomy_build import llm_edge_judge
+from app.pipeline.taxonomy_build.concept_normalization import build_concept_metadata
 
 
 def _concept(label, lang="en"):
@@ -30,6 +33,19 @@ def _ctx(method="hybrid", **settings_overrides):
         edge_ranker_enabled=False,
         edge_ranker_min_confidence=0.7,
         edge_ranker_blend_alpha=0.5,
+        enable_hypernym_ranker=False,
+        hypernym_ranker_min_score=0.6,
+        hypernym_ranker_top_k=8,
+        hypernym_ranker_require_family_compatibility=True,
+        llm_edge_judge_enabled=False,
+        llm_max_candidates_per_job=80,
+        llm_min_risk_score=0.45,
+        llm_near_threshold_margin=0.08,
+        llm_prompt_evidence_top_k=4,
+        llm_score_blend_alpha=0.25,
+        llm_accept_confidence=0.70,
+        llm_reverse_confidence=0.80,
+        llm_reject_confidence=0.75,
         global_selector_enabled=True,
         max_depth=4,
     )
@@ -56,6 +72,26 @@ def _ctx(method="hybrid", **settings_overrides):
         threshold_profile={"hearst": 0.6},
         ranker=None,
         evidence_index={},
+        concept_metadata=build_concept_metadata(
+            concepts,
+            {"energy": 7, "battery storage": 5, "grid battery storage": 3},
+            {c.canonical: c.score for c in concepts},
+        ),
+        alias_groups={},
+        family_map={
+            "energy": ("energy",),
+            "battery storage": ("energy",),
+            "grid battery storage": ("energy",),
+        },
+        family_assignments={},
+        family_roots={"energy": "energy"},
+        backbone_roots=("energy",),
+        primary_family_by_concept={
+            "energy": "energy",
+            "battery storage": "energy",
+            "grid battery storage": "energy",
+        },
+        backbone_edges=(),
     )
 
 
@@ -108,6 +144,8 @@ def test_extract_edge_features_candidate_log_and_risk_are_populated():
     assert features["cooccurrence_support"] == 0.45
     assert log["parent_label"] == "energy"
     assert log["parent_concept_id"] == str(ctx.concept_map["energy"].id)
+    assert log["feature_vector"]["ranker_score"] == 0.8
+    assert log["feature_vector"]["evidence_score"] == 0.7
     assert 0.0 <= log["risk_score"] <= 1.0
 
 
@@ -129,12 +167,21 @@ def test_predict_ranker_score_handles_probability_predictions_and_failures():
 
     score = build_generation.predict_ranker_score(
         ctx,
-        {"base_score": 0.7, "semantic_similarity": 0.9, "method": "hearst"},
+        {
+            "parent_label": "energy",
+            "child_label": "battery storage",
+            "base_score": 0.7,
+            "semantic_similarity": 0.9,
+            "method": "hearst",
+        },
     )
 
     assert score == 0.85
     ctx.ranker = BrokenModel()
-    assert build_generation.predict_ranker_score(ctx, {"base_score": 0.1}) is None
+    assert build_generation.predict_ranker_score(
+        ctx,
+        {"parent_label": "energy", "child_label": "battery storage", "base_score": 0.1},
+    ) is None
 
 
 def test_build_all_relation_candidates_combines_hearst_trigger_and_embedding(monkeypatch):
@@ -165,6 +212,9 @@ def test_build_all_relation_candidates_combines_hearst_trigger_and_embedding(mon
             {"hypernym": "energy", "hyponym": "battery storage", "score": 0.76, "evidence": {"method": "embedding_clustering"}}
         ],
     )
+    monkeypatch.setattr(build_generation, "extract_lexical_specialization_pairs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(build_generation, "extract_domain_head_parent_pairs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(build_generation, "build_backbone_candidate_edges", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(build_generation, "add_job_event", lambda _session, _job_id, level, message: events.append((level, message)))
     monkeypatch.setattr(build_generation, "update_job_status", lambda _session, _job_id, _status, progress=0: progresses.append(progress))
 
@@ -174,6 +224,60 @@ def test_build_all_relation_candidates_combines_hearst_trigger_and_embedding(mon
     assert progresses == [30, 60]
     assert any("Hearst patterns found 3 relations" in message for _level, message in events)
     assert any("Embedding clustering found 1 relations" in message for _level, message in events)
+
+
+def test_build_all_relation_candidates_adds_lexical_specialization(monkeypatch):
+    ctx = _ctx()
+    events = []
+
+    monkeypatch.setattr(build_generation, "extract_hearst_pairs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(build_generation, "extract_hearst_trigger_pairs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(build_generation, "build_embedding_hierarchy", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        build_generation,
+        "extract_lexical_specialization_pairs",
+        lambda *_args, **_kwargs: [
+            {"hypernym": "energy", "hyponym": "battery storage", "score": 0.74, "evidence": {"method": "lexical_specialization"}}
+        ],
+    )
+    monkeypatch.setattr(build_generation, "extract_domain_head_parent_pairs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(build_generation, "build_backbone_candidate_edges", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(build_generation, "add_job_event", lambda _session, _job_id, level, message: events.append((level, message)))
+    monkeypatch.setattr(build_generation, "update_job_status", lambda *_args, **_kwargs: None)
+
+    pairs = build_generation.build_all_relation_candidates(ctx)
+
+    assert pairs == [
+        {"hypernym": "energy", "hyponym": "battery storage", "score": 0.74, "evidence": {"method": "lexical_specialization"}}
+    ]
+    assert any("Lexical specialization found 1 relations" in message for _level, message in events)
+
+
+def test_build_all_relation_candidates_adds_domain_head_parent_recovery(monkeypatch):
+    ctx = _ctx()
+    events = []
+
+    monkeypatch.setattr(build_generation, "extract_hearst_pairs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(build_generation, "extract_hearst_trigger_pairs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(build_generation, "build_embedding_hierarchy", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(build_generation, "extract_lexical_specialization_pairs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        build_generation,
+        "extract_domain_head_parent_pairs",
+        lambda *_args, **_kwargs: [
+            {"hypernym": "model", "hyponym": "palm model", "score": 0.78, "evidence": {"method": "domain_head_parent"}}
+        ],
+    )
+    monkeypatch.setattr(build_generation, "build_backbone_candidate_edges", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(build_generation, "add_job_event", lambda _session, _job_id, level, message: events.append((level, message)))
+    monkeypatch.setattr(build_generation, "update_job_status", lambda *_args, **_kwargs: None)
+
+    pairs = build_generation.build_all_relation_candidates(ctx)
+
+    assert pairs == [
+        {"hypernym": "model", "hyponym": "palm model", "score": 0.78, "evidence": {"method": "domain_head_parent"}}
+    ]
+    assert any("Domain head parent recovery found 1 relations" in message for _level, message in events)
 
 
 def test_build_initial_state_accepts_rejects_and_defers_soft_failures(monkeypatch):
@@ -191,7 +295,7 @@ def test_build_initial_state_accepts_rejects_and_defers_soft_failures(monkeypatc
     monkeypatch.setattr(build_generation, "adaptive_method_thresholds", lambda _pairs, _score, _pct: {"hearst": 0.5, "embedding_clustering": 0.5})
     monkeypatch.setattr(build_generation, "compute_pair_cooccurrence", lambda _chunks, _labels: {("energy", "battery storage"): 0.3})
     monkeypatch.setattr(build_generation, "edge_min_score", lambda edge, _default, _thresholds: 0.5 if edge["hyponym"] != "voltage" else 0.55)
-    monkeypatch.setattr(build_generation, "blend_scores", lambda **kwargs: kwargs["base_score"] + (0.05 if kwargs.get("evidence_score") else 0.0))
+    monkeypatch.setattr(build_generation, "score_hypernym_candidate", lambda **kwargs: kwargs["base_score"] + (0.05 if kwargs.get("evidence_score") else 0.0))
     monkeypatch.setattr(build_generation, "method_weight", lambda _method: 0.7)
     monkeypatch.setattr(build_generation, "predict_ranker_score", lambda _ctx, _features: None)
     monkeypatch.setattr(build_generation, "add_job_event", lambda *_args, **_kwargs: None)
@@ -221,3 +325,56 @@ def test_build_initial_state_accepts_rejects_and_defers_soft_failures(monkeypatc
     assert candidate_logs[0]["decision"] == "accepted"
     assert candidate_logs[1]["decision"] == "rejected"
 
+
+def test_build_initial_state_attaches_llm_evidence_and_features(monkeypatch):
+    ctx = _ctx(
+        llm_edge_judge_enabled=True,
+        llm_max_candidates_per_job=5,
+        evidence_linking_enabled=False,
+    )
+    pairs = [
+        {
+            "hypernym": "energy",
+            "hyponym": "battery storage",
+            "score": 0.30,
+            "evidence": {"method": "embedding_clustering", "semantic_similarity": 0.55},
+        },
+    ]
+
+    monkeypatch.setattr(build_generation, "collapse_bidirectional_pairs", lambda current, _freq: current)
+    monkeypatch.setattr(build_generation, "remove_cycles", lambda current: current)
+    monkeypatch.setattr(build_generation, "limit_depth", lambda current, _depth: current)
+    monkeypatch.setattr(build_generation, "adaptive_method_thresholds", lambda *_args: {"embedding_clustering": 0.55})
+    monkeypatch.setattr(build_generation, "compute_pair_cooccurrence", lambda _chunks, _labels: {})
+    monkeypatch.setattr(build_generation, "edge_min_score", lambda *_args: 0.55)
+    monkeypatch.setattr(build_generation, "method_weight", lambda _method: 1.0)
+    monkeypatch.setattr(build_generation, "predict_ranker_score", lambda _ctx, _features: None)
+    monkeypatch.setattr(build_generation, "score_hypernym_candidate", lambda **kwargs: kwargs["base_score"])
+    monkeypatch.setattr(build_generation, "add_job_event", lambda *_args, **_kwargs: None)
+
+    def fake_reason(edge, _freq, min_score):
+        return None if float(edge["score"]) >= min_score else "score_below_threshold"
+
+    monkeypatch.setattr(build_generation, "edge_rejection_reason", fake_reason)
+    monkeypatch.setattr(
+        llm_edge_judge,
+        "judge_edge",
+        lambda *_args, **_kwargs: LlmEdgeJudgment(
+            decision="accept",
+            confidence=0.9,
+            relation="is_a",
+            correct_parent=None,
+            correct_child=None,
+            reason="narrower concept",
+            raw={"decision": "accept"},
+        ),
+    )
+
+    state = build_generation.build_initial_state(ctx, pairs)
+
+    assert len(state.unique_pairs) == 1
+    assert state.unique_pairs[0]["score"] >= 0.64
+    assert state.unique_pairs[0]["evidence"]["llm"]["decision"] == "accept"
+    assert state.candidate_logs[0]["feature_vector"]["llm_decision_accept"] == 1.0
+    assert state.candidate_logs[0]["feature_vector"]["llm_score"] > 0.0
+    assert state.candidate_logs[0]["evidence"]["llm"]["confidence"] == 0.9

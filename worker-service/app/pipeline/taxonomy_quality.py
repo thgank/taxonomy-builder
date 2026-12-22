@@ -11,6 +11,13 @@ def compute_graph_quality(edges: list[dict], total_concepts: int) -> dict[str, f
         return {
             "edge_density": 0.0,
             "largest_component_ratio": 0.0,
+            "largest_component_size": 0,
+            "connected_concept_count": 0,
+            "disconnected_concept_count": 0,
+            "connected_component_count": 0,
+            "nontrivial_component_count": 0,
+            "connected_largest_component_ratio": 0.0,
+            "disconnected_concept_ratio": 0.0,
             "hubness": 0.0,
             "lexical_noise_rate": 1.0,
         }
@@ -42,6 +49,8 @@ def compute_graph_quality(edges: list[dict], total_concepts: int) -> dict[str, f
 
     visited: set[str] = set()
     largest_component = 0
+    component_count = 0
+    nontrivial_component_count = 0
     for node in adjacency.keys():
         if node in visited:
             continue
@@ -55,11 +64,26 @@ def compute_graph_quality(edges: list[dict], total_concepts: int) -> dict[str, f
             size += 1
             stack.extend(adjacency.get(cur, set()) - visited)
         largest_component = max(largest_component, size)
+        component_count += 1
+        if size > 1:
+            nontrivial_component_count += 1
 
+    connected_count = len(labels)
+    disconnected_count = max(0, total_concepts - connected_count)
     largest_component_ratio = largest_component / total_concepts
+    connected_largest_component_ratio = (
+        largest_component / connected_count if connected_count else 0.0
+    )
     return {
         "edge_density": round(edge_density, 4),
         "largest_component_ratio": round(largest_component_ratio, 4),
+        "largest_component_size": largest_component,
+        "connected_concept_count": connected_count,
+        "disconnected_concept_count": disconnected_count,
+        "connected_component_count": component_count,
+        "nontrivial_component_count": nontrivial_component_count,
+        "connected_largest_component_ratio": round(connected_largest_component_ratio, 4),
+        "disconnected_concept_ratio": round(disconnected_count / total_concepts, 4),
         "hubness": round(hubness, 4),
         "lexical_noise_rate": round(lexical_noise_rate, 4),
     }

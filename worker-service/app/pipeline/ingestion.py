@@ -39,6 +39,32 @@ WIKI_BANNER_PATTERNS = (
     re.compile(r"^from wikipedia\b", re.IGNORECASE),
     re.compile(r"^материал из википедии\b", re.IGNORECASE),
 )
+LIGATURE_REPLACEMENTS = str.maketrans(
+    {
+        "ﬁ": "fi",
+        "ﬂ": "fl",
+        "ﬀ": "ff",
+        "ﬃ": "ffi",
+        "ﬄ": "ffl",
+        "–": "-",
+        "—": "-",
+        "−": "-",
+        "\u00ad": "",
+    }
+)
+SINGLE_CHAR_LAYOUT_LINE_RE = re.compile(r"^(?:[A-Za-z0-9]|\]|\[|\.|:|\+|-)$")
+PAGE_NUMBER_LINE_RE = re.compile(r"^\d{1,3}$")
+VERTICAL_ARXIV_STAMP_RE = re.compile(
+    r"(?:\b[\w\]\[\.:+\-]\b\s+){8,}v\s+i\s+X\s+r\s+a\b",
+    re.IGNORECASE,
+)
+INLINE_ARXIV_ID_RE = re.compile(
+    r"\barXiv:\s*\d{4}\.\d{4,5}(?:v\d+)?\s*\[[^\]]+\]",
+    re.IGNORECASE,
+)
+CID_MARKER_RE = re.compile(r"\(cid:\d+\)")
+REFERENCE_PARAGRAPH_RE = re.compile(r"^(?:\[\d+\]\s+.+|references\b.*)$", re.IGNORECASE)
+CONTENTS_PARAGRAPH_RE = re.compile(r"^contents\b", re.IGNORECASE)
 
 # ── Text extractors ──────────────────────────────────────
 
@@ -76,8 +102,14 @@ EXTRACTORS: dict[str, Any] = {
 
 
 def _clean_extracted_text(text: str) -> str:
+    if not text:
+        return ""
     if "\x00" in text:
         text = text.replace("\x00", " ")
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x0c", "\n\n")
+    text = text.translate(LIGATURE_REPLACEMENTS)
+    text = CID_MARKER_RE.sub(" ", text)
+    text = INLINE_ARXIV_ID_RE.sub(" ", text)
     cleaned_lines: list[str] = []
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -89,12 +121,36 @@ def _clean_extracted_text(text: str) -> str:
             continue
         if any(pat.match(line) for pat in WIKI_BANNER_PATTERNS):
             continue
+        if PAGE_NUMBER_LINE_RE.fullmatch(line):
+            continue
+        if SINGLE_CHAR_LAYOUT_LINE_RE.fullmatch(line):
+            continue
         cleaned_lines.append(line)
 
     cleaned = "\n".join(cleaned_lines)
+    cleaned = VERTICAL_ARXIV_STAMP_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"([A-Za-z])-\n([A-Za-z])", r"\1\2", cleaned)
+    cleaned = re.sub(r"(?<!\n)\n(?!\n)", " ", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
     return cleaned.strip()
+
+
+def _is_structural_noise_chunk(text: str) -> bool:
+    normalized = " ".join((text or "").split())
+    if not normalized:
+        return True
+    low = normalized.lower()
+    if CONTENTS_PARAGRAPH_RE.match(low):
+        return True
+    if REFERENCE_PARAGRAPH_RE.match(low):
+        return True
+    if len(re.findall(r"\[\d{1,3}\]", normalized)) >= 3:
+        return True
+    if low.count("arxiv preprint") >= 2:
+        return True
+    return False
 
 
 # ── Chunking ─────────────────────────────────────────────
@@ -264,6 +320,11 @@ def handle_import(session: Session, msg: dict) -> None:
                 max_size=int(chunk_size_param),
                 min_chars=config.chunk_min_chars,
             )
+            raw_chunks = [
+                chunk_data
+                for chunk_data in raw_chunks
+                if not _is_structural_noise_chunk(str(chunk_data.get("text", "")))
+            ]
 
             for ci, chunk_data in enumerate(raw_chunks):
                 chunk = DocumentChunk(

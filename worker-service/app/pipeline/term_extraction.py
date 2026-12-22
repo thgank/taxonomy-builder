@@ -19,7 +19,10 @@ from app.db import Concept, ConceptOccurrence, Document, DocumentChunk
 from app.job_helper import add_job_event, is_job_cancelled, update_job_status
 from app.logger import get_logger
 from app.pipeline.term_extraction_cleaning import (
+    CONTROLLED_DOMAIN_ANCHORS,
+    has_hard_concept_flags,
     is_functional_phrase,
+    is_generic_anchor_term,
     is_noise_term,
     is_noise_token,
 )
@@ -37,6 +40,29 @@ from app.pipeline.term_extraction_scoring import (
 from app.pipeline.term_extraction_spacy import load_spacy
 
 log = get_logger(__name__)
+
+
+def _singular_token(token: str) -> str:
+    token = token.lower().strip()
+    if len(token) > 4 and token.endswith("ies"):
+        return f"{token[:-3]}y"
+    if len(token) > 4 and token.endswith("ses"):
+        return token[:-2]
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
+def _domain_head_support(terms: list[str]) -> Counter[str]:
+    support: Counter[str] = Counter()
+    for term in terms:
+        toks = [_singular_token(t.lower()) for t in TOKEN_RE.findall(term)]
+        if len(toks) < 2:
+            continue
+        head = toks[-1]
+        if head in CONTROLLED_DOMAIN_ANCHORS:
+            support[head] += 1
+    return support
 
 
 def _load_chunks_by_lang(session: Session, collection_id: str) -> tuple[list[DocumentChunk], dict[str, list[DocumentChunk]], str]:
@@ -103,6 +129,7 @@ def _quality_filter_terms(
     term_doc_freq = compute_term_doc_freq(list(deduped_scores.keys()), chunks)
     norm_refined = normalize_score_map(deduped_scores)
     deduped_scores = suppress_subsumed_single_tokens(deduped_scores, term_doc_freq)
+    domain_head_support = _domain_head_support(list(deduped_scores.keys()))
 
     quality_filtered: dict[str, float] = {}
     single_token_extra = 0.17
@@ -118,6 +145,8 @@ def _quality_filter_terms(
                 continue
             if toks[0] in BAD_SINGLE_TOKENS or is_noise_token(toks[0]):
                 continue
+        if has_hard_concept_flags(term):
+            continue
         term_lang = term_lang_scores.get(term, (dominant_lang, 0.0))[0]
         if is_functional_phrase(term, term_lang, load_spacy(term_lang)):
             continue
@@ -128,6 +157,17 @@ def _quality_filter_terms(
             total_docs=total_docs,
         )
         dynamic_threshold = min_quality_score + (single_token_extra if len(toks) == 1 else 0.0)
+        if is_generic_anchor_term(term):
+            if df < max(config.generic_anchor_min_doc_freq, min_doc_freq):
+                continue
+            dynamic_threshold = max(dynamic_threshold, config.generic_anchor_min_quality_score)
+        if (
+            len(toks) == 1
+            and toks[0] in CONTROLLED_DOMAIN_ANCHORS
+            and domain_head_support.get(_singular_token(toks[0]), 0) >= 2
+            and df >= max(3, min_doc_freq)
+        ):
+            dynamic_threshold = min(dynamic_threshold, min_quality_score + 0.05)
         if q_score < dynamic_threshold:
             continue
         quality_filtered[term] = score

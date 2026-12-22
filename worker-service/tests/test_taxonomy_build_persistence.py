@@ -111,9 +111,12 @@ def test_finalize_helpers_emit_status_updates(monkeypatch):
     monkeypatch.setattr(build_persistence, "update_taxonomy_status", lambda _session, tax_id, status: statuses.append((str(tax_id), status)))
 
     build_persistence.finalize_success(ctx, 3)
+    build_persistence.finalize_success(ctx, 4, mark_taxonomy_ready=False)
     build_persistence.finalize_empty(ctx, "nothing to build")
+    build_persistence.finalize_empty(ctx, "still building", mark_taxonomy_ready=False)
 
     assert any("Taxonomy build complete: 3 edges" in message for _level, message in events)
     assert any(message == "nothing to build" for _level, message in events)
+    ready_updates = [item for item in statuses if item == (str(ctx.taxonomy_version_id), "READY")]
+    assert len(ready_updates) == 2
     assert ("RUNNING", 100) in statuses
-

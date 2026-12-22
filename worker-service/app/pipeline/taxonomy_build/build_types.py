@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from app.db import Concept, DocumentChunk
+from app.pipeline.taxonomy_build.concept_normalization import ConceptMetadata
 from app.pipeline.taxonomy_build_settings import BuildSettings
 
 
@@ -30,6 +31,14 @@ class BuildContext:
     threshold_profile: dict
     ranker: object | None
     evidence_index: dict[str, list[dict]]
+    concept_metadata: dict[str, ConceptMetadata]
+    alias_groups: dict[str, list[str]]
+    family_map: dict[str, tuple[str, ...]]
+    family_assignments: dict[str, tuple[dict[str, float | str | bool], ...]]
+    family_roots: dict[str, str | None]
+    backbone_roots: tuple[str, ...]
+    primary_family_by_concept: dict[str, str | None]
+    backbone_edges: tuple[dict, ...]
 
 
 @dataclass

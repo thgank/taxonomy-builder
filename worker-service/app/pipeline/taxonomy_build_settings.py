@@ -59,9 +59,32 @@ class BuildSettings:
     edge_ranker_model_path: str
     edge_ranker_blend_alpha: float
     edge_ranker_min_confidence: float
+    enable_hypernym_ranker: bool
+    hypernym_ranker_model_path: str
+    hypernym_ranker_min_score: float
+    hypernym_ranker_top_k: int
+    hypernym_ranker_require_family_compatibility: bool
     evidence_linking_enabled: bool
     evidence_top_k: int
     evidence_max_pairs_per_job: int
+    llm_edge_judge_enabled: bool
+    llm_max_candidates_per_job: int
+    llm_min_risk_score: float
+    llm_near_threshold_margin: float
+    llm_prompt_evidence_top_k: int
+    llm_score_blend_alpha: float
+    llm_accept_confidence: float
+    llm_reverse_confidence: float
+    llm_reject_confidence: float
+    repair_edge_llm_gate_enabled: bool
+    repair_edge_require_llm_accept: bool
+    repair_edge_min_score_without_llm: float
+    repair_edge_min_semantic_without_llm: float
+    repair_edge_min_score_with_soft_llm_reject: float
+    repair_edge_min_semantic_with_soft_llm_reject: float
+    repair_edge_strong_reject_confidence: float
+    repair_edge_strong_reject_categories: tuple[str, ...]
+    repair_edge_low_trust_methods: tuple[str, ...]
     active_learning_enabled: bool
     active_learning_batch_size: int
     active_learning_min_risk_score: float
@@ -75,6 +98,37 @@ class BuildSettings:
     selector_connectivity_bonus: float
     selector_orphan_bonus: float
     selector_max_edges_factor: float
+    enable_stage_c_global_optimizer: bool
+    stage_c_objective_enabled: bool
+    stage_c_specific_parent_promotion_enabled: bool
+    stage_c_repair_budget: int
+    stage_c_llm_repair_budget: int
+    stage_c_generic_edge_ratio_target: float
+    stage_c_low_trust_ratio_target: float
+    stage_c_beam_width: int
+    stage_c_max_candidate_pool: int
+    stage_c_min_edge_score: float
+    stage_c_min_ranker_score: float
+    stage_c_llm_cluster_planner_enabled: bool
+    stage_c_llm_planner_max_units: int
+    stage_c_llm_planner_timeout_seconds: float
+    stage_c_llm_planner_terms_per_request: int
+    stage_c_llm_planner_components_per_request: int
+    stage_c_llm_planner_existing_edges_per_request: int
+    stage_c_llm_planner_max_batches: int
+    stage_c_llm_validate_planned_edges_enabled: bool
+    stage_c_llm_validate_min_confidence: float
+    synthetic_parent_induction_enabled: bool
+    synthetic_parent_min_children: int
+    synthetic_parent_max_parents: int
+    synthetic_parent_max_children_per_parent: int
+    synthetic_parent_min_child_score: float
+    synthetic_parent_docfreq_score_floor: float
+    synthetic_parent_docfreq_min_child_df: int
+    synthetic_parent_global_root_enabled: bool
+    synthetic_parent_global_root_label: str
+    synthetic_parent_attach_existing_roots: bool
+    synthetic_parent_max_existing_roots: int
 
 
 def load_build_settings(params: dict, concept_count: int) -> BuildSettings:
@@ -142,8 +196,12 @@ def load_build_settings(params: dict, concept_count: int) -> BuildSettings:
                 quality_thresholds["min_largest_component_ratio"],
             )
         ),
-        anchor_bridging_enabled=bool(params.get("anchor_bridging_enabled", True)),
-        connectivity_repair_enabled=bool(params.get("connectivity_repair_enabled", True)),
+        anchor_bridging_enabled=bool(
+            params.get("anchor_bridging_enabled", config.anchor_bridging_enabled)
+        ),
+        connectivity_repair_enabled=bool(
+            params.get("connectivity_repair_enabled", config.connectivity_repair_enabled)
+        ),
         lcr_recovery_mode_enabled=bool(params.get("lcr_recovery_mode_enabled", True)),
         lcr_recovery_margin=float(params.get("lcr_recovery_margin", 0.02)),
         adaptive_target_lcr_enabled=bool(
@@ -182,7 +240,9 @@ def load_build_settings(params: dict, concept_count: int) -> BuildSettings:
                 config.adaptive_target_component_min_count,
             )
         ),
-        coverage_recovery_enabled=bool(params.get("coverage_recovery_enabled", True)),
+        coverage_recovery_enabled=bool(
+            params.get("coverage_recovery_enabled", config.coverage_recovery_enabled)
+        ),
         coverage_recovery_target=float(params.get("coverage_recovery_target", 0.64)),
         hubness_protected_max_per_parent=int(
             params.get(
@@ -257,6 +317,24 @@ def load_build_settings(params: dict, concept_count: int) -> BuildSettings:
         edge_ranker_min_confidence=float(
             params.get("edge_ranker_min_confidence", config.edge_ranker_min_confidence)
         ),
+        enable_hypernym_ranker=bool(
+            params.get("enable_hypernym_ranker", config.enable_hypernym_ranker)
+        ),
+        hypernym_ranker_model_path=str(
+            params.get("hypernym_ranker_model_path", config.hypernym_ranker_model_path)
+        ),
+        hypernym_ranker_min_score=float(
+            params.get("hypernym_ranker_min_score", config.hypernym_ranker_min_score)
+        ),
+        hypernym_ranker_top_k=int(
+            params.get("hypernym_ranker_top_k", config.hypernym_ranker_top_k)
+        ),
+        hypernym_ranker_require_family_compatibility=bool(
+            params.get(
+                "hypernym_ranker_require_family_compatibility",
+                config.hypernym_ranker_require_family_compatibility,
+            )
+        ),
         evidence_linking_enabled=bool(
             params.get("evidence_linking_enabled", config.evidence_linking_enabled)
         ),
@@ -265,6 +343,96 @@ def load_build_settings(params: dict, concept_count: int) -> BuildSettings:
         ),
         evidence_max_pairs_per_job=int(
             params.get("evidence_max_pairs_per_job", config.evidence_max_pairs_per_job)
+        ),
+        llm_edge_judge_enabled=bool(
+            params.get("llm_edge_judge_enabled", config.llm_edge_judge_enabled)
+        ),
+        llm_max_candidates_per_job=int(
+            params.get("llm_max_candidates_per_job", config.llm_max_candidates_per_job)
+        ),
+        llm_min_risk_score=float(
+            params.get("llm_min_risk_score", config.llm_min_risk_score)
+        ),
+        llm_near_threshold_margin=float(
+            params.get("llm_near_threshold_margin", config.llm_near_threshold_margin)
+        ),
+        llm_prompt_evidence_top_k=int(
+            params.get("llm_prompt_evidence_top_k", config.llm_prompt_evidence_top_k)
+        ),
+        llm_score_blend_alpha=float(
+            params.get("llm_score_blend_alpha", config.llm_score_blend_alpha)
+        ),
+        llm_accept_confidence=float(
+            params.get("llm_accept_confidence", config.llm_accept_confidence)
+        ),
+        llm_reverse_confidence=float(
+            params.get("llm_reverse_confidence", config.llm_reverse_confidence)
+        ),
+        llm_reject_confidence=float(
+            params.get("llm_reject_confidence", config.llm_reject_confidence)
+        ),
+        repair_edge_llm_gate_enabled=bool(
+            params.get("repair_edge_llm_gate_enabled", config.repair_edge_llm_gate_enabled)
+        ),
+        repair_edge_require_llm_accept=bool(
+            params.get("repair_edge_require_llm_accept", config.repair_edge_require_llm_accept)
+        ),
+        repair_edge_min_score_without_llm=float(
+            params.get("repair_edge_min_score_without_llm", config.repair_edge_min_score_without_llm)
+        ),
+        repair_edge_min_semantic_without_llm=float(
+            params.get(
+                "repair_edge_min_semantic_without_llm",
+                config.repair_edge_min_semantic_without_llm,
+            )
+        ),
+        repair_edge_min_score_with_soft_llm_reject=float(
+            params.get(
+                "repair_edge_min_score_with_soft_llm_reject",
+                config.repair_edge_min_score_with_soft_llm_reject,
+            )
+        ),
+        repair_edge_min_semantic_with_soft_llm_reject=float(
+            params.get(
+                "repair_edge_min_semantic_with_soft_llm_reject",
+                config.repair_edge_min_semantic_with_soft_llm_reject,
+            )
+        ),
+        repair_edge_strong_reject_confidence=float(
+            params.get(
+                "repair_edge_strong_reject_confidence",
+                config.repair_edge_strong_reject_confidence,
+            )
+        ),
+        repair_edge_strong_reject_categories=tuple(
+            category
+            for category in (
+                str(
+                    params.get(
+                        "repair_edge_strong_reject_categories",
+                        ",".join(config.repair_edge_strong_reject_categories),
+                    )
+                )
+                .lower()
+                .replace(" ", "")
+                .split(",")
+            )
+            if category
+        ),
+        repair_edge_low_trust_methods=tuple(
+            method
+            for method in (
+                str(
+                    params.get(
+                        "repair_edge_low_trust_methods",
+                        ",".join(config.repair_edge_low_trust_methods),
+                    )
+                )
+                .lower()
+                .replace(" ", "")
+                .split(",")
+            )
+            if method
         ),
         active_learning_enabled=bool(
             params.get("active_learning_enabled", config.active_learning_enabled)
@@ -307,5 +475,161 @@ def load_build_settings(params: dict, concept_count: int) -> BuildSettings:
         ),
         selector_max_edges_factor=float(
             params.get("selector_max_edges_factor", config.selector_max_edges_factor)
+        ),
+        enable_stage_c_global_optimizer=bool(
+            params.get("enable_stage_c_global_optimizer", config.enable_stage_c_global_optimizer)
+        ),
+        stage_c_objective_enabled=bool(
+            params.get("stage_c_objective_enabled", config.stage_c_objective_enabled)
+        ),
+        stage_c_specific_parent_promotion_enabled=bool(
+            params.get(
+                "stage_c_specific_parent_promotion_enabled",
+                config.stage_c_specific_parent_promotion_enabled,
+            )
+        ),
+        stage_c_repair_budget=int(
+            params.get("stage_c_repair_budget", config.stage_c_repair_budget)
+        ),
+        stage_c_llm_repair_budget=int(
+            params.get("stage_c_llm_repair_budget", config.stage_c_llm_repair_budget)
+        ),
+        stage_c_generic_edge_ratio_target=float(
+            params.get(
+                "stage_c_generic_edge_ratio_target",
+                config.stage_c_generic_edge_ratio_target,
+            )
+        ),
+        stage_c_low_trust_ratio_target=float(
+            params.get("stage_c_low_trust_ratio_target", config.stage_c_low_trust_ratio_target)
+        ),
+        stage_c_beam_width=int(
+            params.get("stage_c_beam_width", config.stage_c_beam_width)
+        ),
+        stage_c_max_candidate_pool=int(
+            params.get("stage_c_max_candidate_pool", config.stage_c_max_candidate_pool)
+        ),
+        stage_c_min_edge_score=float(
+            params.get("stage_c_min_edge_score", config.stage_c_min_edge_score)
+        ),
+        stage_c_min_ranker_score=float(
+            params.get("stage_c_min_ranker_score", config.stage_c_min_ranker_score)
+        ),
+        stage_c_llm_cluster_planner_enabled=bool(
+            params.get(
+                "stage_c_llm_cluster_planner_enabled",
+                config.stage_c_llm_cluster_planner_enabled,
+            )
+        ),
+        stage_c_llm_planner_max_units=int(
+            params.get("stage_c_llm_planner_max_units", config.stage_c_llm_planner_max_units)
+        ),
+        stage_c_llm_planner_timeout_seconds=float(
+            params.get(
+                "stage_c_llm_planner_timeout_seconds",
+                config.stage_c_llm_planner_timeout_seconds,
+            )
+        ),
+        stage_c_llm_planner_terms_per_request=int(
+            params.get(
+                "stage_c_llm_planner_terms_per_request",
+                config.stage_c_llm_planner_terms_per_request,
+            )
+        ),
+        stage_c_llm_planner_components_per_request=int(
+            params.get(
+                "stage_c_llm_planner_components_per_request",
+                config.stage_c_llm_planner_components_per_request,
+            )
+        ),
+        stage_c_llm_planner_existing_edges_per_request=int(
+            params.get(
+                "stage_c_llm_planner_existing_edges_per_request",
+                config.stage_c_llm_planner_existing_edges_per_request,
+            )
+        ),
+        stage_c_llm_planner_max_batches=int(
+            params.get(
+                "stage_c_llm_planner_max_batches",
+                config.stage_c_llm_planner_max_batches,
+            )
+        ),
+        stage_c_llm_validate_planned_edges_enabled=bool(
+            params.get(
+                "stage_c_llm_validate_planned_edges_enabled",
+                config.stage_c_llm_validate_planned_edges_enabled,
+            )
+        ),
+        stage_c_llm_validate_min_confidence=float(
+            params.get(
+                "stage_c_llm_validate_min_confidence",
+                config.stage_c_llm_validate_min_confidence,
+            )
+        ),
+        synthetic_parent_induction_enabled=bool(
+            params.get(
+                "synthetic_parent_induction_enabled",
+                config.synthetic_parent_induction_enabled,
+            )
+        ),
+        synthetic_parent_min_children=int(
+            params.get(
+                "synthetic_parent_min_children",
+                config.synthetic_parent_min_children,
+            )
+        ),
+        synthetic_parent_max_parents=int(
+            params.get(
+                "synthetic_parent_max_parents",
+                config.synthetic_parent_max_parents,
+            )
+        ),
+        synthetic_parent_max_children_per_parent=int(
+            params.get(
+                "synthetic_parent_max_children_per_parent",
+                config.synthetic_parent_max_children_per_parent,
+            )
+        ),
+        synthetic_parent_min_child_score=float(
+            params.get(
+                "synthetic_parent_min_child_score",
+                config.synthetic_parent_min_child_score,
+            )
+        ),
+        synthetic_parent_docfreq_score_floor=float(
+            params.get(
+                "synthetic_parent_docfreq_score_floor",
+                config.synthetic_parent_docfreq_score_floor,
+            )
+        ),
+        synthetic_parent_docfreq_min_child_df=int(
+            params.get(
+                "synthetic_parent_docfreq_min_child_df",
+                config.synthetic_parent_docfreq_min_child_df,
+            )
+        ),
+        synthetic_parent_global_root_enabled=bool(
+            params.get(
+                "synthetic_parent_global_root_enabled",
+                config.synthetic_parent_global_root_enabled,
+            )
+        ),
+        synthetic_parent_global_root_label=str(
+            params.get(
+                "synthetic_parent_global_root_label",
+                config.synthetic_parent_global_root_label,
+            )
+        ),
+        synthetic_parent_attach_existing_roots=bool(
+            params.get(
+                "synthetic_parent_attach_existing_roots",
+                config.synthetic_parent_attach_existing_roots,
+            )
+        ),
+        synthetic_parent_max_existing_roots=int(
+            params.get(
+                "synthetic_parent_max_existing_roots",
+                config.synthetic_parent_max_existing_roots,
+            )
         ),
     )

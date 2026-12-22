@@ -188,6 +188,7 @@ FUNCTIONAL_TERMS_EN = {
     "such",
     "some",
     "many",
+    "per",
 }
 FUNCTIONAL_TERMS_RU = {
     "для",
@@ -235,4 +236,3 @@ NOISE_TERM_PATTERNS = [
     re.compile(r"^\d+[a-z]{1,3}$", re.IGNORECASE),
     re.compile(r".*\b(?:bmatrix|latex|arxiv)\b.*", re.IGNORECASE),
 ]
-

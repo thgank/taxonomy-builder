@@ -6,6 +6,7 @@ from difflib import SequenceMatcher
 
 from app.config import config
 from app.db import DocumentChunk
+from app.pipeline.term_extraction_cleaning import concept_quality_flags
 
 GENERIC_TERMS = {
     "such", "type", "kind", "form", "sort", "other", "common", "include",
@@ -434,6 +435,10 @@ def extract_hearst_trigger_pairs(
                 if parent == child:
                     continue
                 if len(tokenize(parent)) == 1 and len(tokenize(child)) == 1:
+                    continue
+                if (concept_quality_flags(parent) - {"weak_single_anchor"}) or (
+                    concept_quality_flags(child) - {"weak_single_anchor"}
+                ):
                     continue
                 key = (parent, child)
                 if key in used:

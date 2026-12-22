@@ -28,6 +28,10 @@ def test_edge_rank_method_weight_and_collapse_bidirectional_pairs():
     collapsed = pair_ops.collapse_bidirectional_pairs([forward, backward], concept_doc_freq)
 
     assert pair_ops.method_weight("hearst") == 0.72
+    assert pair_ops.method_weight("lexical_specialization") == 0.68
+    assert pair_ops.method_weight("domain_head_parent") == 0.70
+    assert pair_ops.method_weight("family_backbone") == 0.74
+    assert pair_ops.method_weight("backbone_root") == 0.76
     assert pair_ops.method_weight("component_bridge") == 0.58
     assert len(collapsed) == 1
     assert collapsed[0]["hypernym"] == "energy"

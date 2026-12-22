@@ -27,6 +27,17 @@ def _ctx(**settings_overrides):
         selector_orphan_bonus=0.05,
         hubness_protected_max_per_parent=1,
         max_children_per_parent=3,
+        repair_edge_llm_gate_enabled=True,
+        repair_edge_require_llm_accept=False,
+        repair_edge_min_score_without_llm=0.68,
+        repair_edge_min_semantic_without_llm=0.72,
+        repair_edge_min_score_with_soft_llm_reject=0.74,
+        repair_edge_min_semantic_with_soft_llm_reject=0.80,
+        repair_edge_strong_reject_confidence=0.92,
+        repair_edge_strong_reject_categories=("paper_artifact", "evaluation_artifact", "generic_label", "attribute", "part_of"),
+        repair_edge_low_trust_methods=("component_anchor_bridge", "connectivity_repair_fallback", "component_bridge"),
+        enable_hypernym_ranker=False,
+        hypernym_ranker_min_score=0.6,
     )
     for key, value in settings_overrides.items():
         setattr(settings, key, value)
@@ -43,6 +54,20 @@ def _ctx(**settings_overrides):
         dominant_lang="en",
         taxonomy_version_id="tax-1",
         collection_id="col-1",
+        family_map={
+            "energy systems": ("energy",),
+            "battery storage": ("energy",),
+            "finance platform": ("finance",),
+            "credit market": ("finance",),
+        },
+        family_roots={"energy": "energy systems", "finance": "finance platform"},
+        primary_family_by_concept={
+            "energy systems": "energy",
+            "battery storage": "energy",
+            "finance platform": "finance",
+            "credit market": "finance",
+        },
+        backbone_roots=("energy systems", "finance platform"),
     )
 
 
@@ -69,6 +94,7 @@ def _state():
                 "decision": "rejected",
                 "method": "hearst",
                 "final_score": 0.58,
+                "rejection_reason": "score_below_threshold",
                 "feature_vector": {"semantic_similarity": 0.4},
                 "evidence": {"method": "hearst"},
             },
@@ -87,6 +113,127 @@ def test_helper_functions_cover_inference_cycles_and_adjustments():
     assert edge_selector._method_adjustment("hearst") == 0.03
     assert edge_selector._method_adjustment("component_anchor_bridge") == -0.02
     assert edge_selector._method_adjustment("other") == 0.0
+
+
+def test_repair_gate_treats_soft_llm_reject_as_stricter_threshold_not_hard_ban():
+    ctx = _ctx()
+    item = {
+        "edge": {
+            "hypernym": "energy systems",
+            "hyponym": "finance platform",
+            "score": 0.79,
+            "evidence": {
+                "method": "component_bridge",
+                "semantic_similarity": 0.83,
+                "llm": {
+                    "decision": "reject",
+                    "confidence": 0.86,
+                    "rejection_category": "not_subtype",
+                    "hard_reject": False,
+                },
+            },
+        },
+        "method": "component_bridge",
+        "feature_vector": {
+            "semantic_similarity": 0.83,
+            "llm_decision_reject": 1.0,
+            "llm_soft_reject": 1.0,
+        },
+    }
+
+    assert edge_selector._repair_gate_rejection(ctx, item) is None
+
+
+def test_repair_gate_rejects_reversed_lexical_specialization_for_low_trust_edges():
+    ctx = _ctx()
+    item = {
+        "edge": {
+            "hypernym": "training tasks",
+            "hyponym": "training",
+            "score": 0.91,
+            "evidence": {"method": "component_bridge"},
+        },
+        "method": "component_bridge",
+        "feature_vector": {"semantic_similarity": 0.91},
+    }
+
+    assert edge_selector._repair_gate_rejection(ctx, item) == "repair_reversed_lexical_specialization"
+
+
+def test_repair_gate_rejects_anchor_bridge_without_structural_signal_under_ranker():
+    ctx = _ctx(enable_hypernym_ranker=True)
+    item = {
+        "edge": {
+            "hypernym": "energy systems",
+            "hyponym": "battery storage",
+            "score": 0.88,
+            "evidence": {"method": "component_anchor_bridge", "ranker_score": 0.9},
+        },
+        "method": "component_anchor_bridge",
+        "feature_vector": {
+            "semantic_similarity": 0.82,
+            "lexical_similarity": 0.0,
+            "cooccurrence_support": 0.0,
+            "ranker_score": 0.9,
+            "same_head": 0.0,
+            "child_contains_parent_tokens": 0.0,
+            "child_primary_family_root_match": 0.0,
+        },
+    }
+
+    assert edge_selector._repair_gate_rejection(ctx, item) == "low_trust_anchor_signal"
+
+
+def test_repair_gate_keeps_structural_component_bridge_under_ranker():
+    ctx = _ctx(enable_hypernym_ranker=True)
+    item = {
+        "edge": {
+            "hypernym": "energy systems",
+            "hyponym": "battery storage",
+            "score": 0.82,
+            "evidence": {"method": "component_bridge", "ranker_score": 0.67},
+        },
+        "method": "component_bridge",
+        "feature_vector": {
+            "semantic_similarity": 0.77,
+            "lexical_similarity": 0.29,
+            "cooccurrence_support": 0.01,
+            "ranker_score": 0.67,
+            "same_head": 1.0,
+            "child_contains_parent_tokens": 1.0,
+            "child_primary_family_root_match": 0.0,
+        },
+    }
+
+    assert edge_selector._repair_gate_rejection(ctx, item) is None
+
+
+def test_repair_gate_keeps_hard_llm_reject_as_blocking():
+    ctx = _ctx()
+    item = {
+        "edge": {
+            "hypernym": "energy systems",
+            "hyponym": "finance platform",
+            "score": 0.92,
+            "evidence": {
+                "method": "component_bridge",
+                "llm": {
+                    "decision": "reject",
+                    "confidence": 0.95,
+                    "rejection_category": "paper_artifact",
+                    "hard_reject": True,
+                },
+            },
+        },
+        "method": "component_bridge",
+        "feature_vector": {
+            "semantic_similarity": 0.9,
+            "llm_decision_reject": 1.0,
+            "llm_hard_reject": 1.0,
+        },
+    }
+
+    assert edge_selector._repair_gate_rejection(ctx, item) == "llm_reject"
 
 
 def test_collect_candidate_pool_merges_sources_and_optionally_includes_rejected():
@@ -155,6 +302,153 @@ def test_collect_candidate_pool_skips_invalid_rows_and_updates_existing_payload(
     assert item["edge"]["evidence"]["method"] == "component_bridge"
     assert item["source_set"] == ["preselector_graph", "stage-a", "stage-b"]
     assert item["feature_vector"]["semantic_similarity"] == 0.9
+
+
+def test_collect_candidate_pool_prefers_accepted_features_when_same_pair_reappears():
+    ctx = _ctx(selector_include_rejected_candidates=True)
+    state = SimpleNamespace(
+        unique_pairs=[
+            {
+                "hypernym": "energy systems",
+                "hyponym": "finance platform",
+                "score": 0.81,
+                "evidence": {"method": "component_bridge"},
+            }
+        ],
+        candidate_logs=[
+            {
+                "parent_label": "energy systems",
+                "child_label": "finance platform",
+                "stage": "initial_filter",
+                "decision": "rejected",
+                "method": "hearst_trigger_fallback",
+                "final_score": 0.45,
+                "rejection_reason": "score_below_threshold",
+                "feature_vector": {
+                    "method": "hearst_trigger_fallback",
+                    "semantic_similarity": 0.25,
+                },
+                "evidence": {"method": "hearst_trigger_fallback"},
+            },
+            {
+                "parent_label": "energy systems",
+                "child_label": "finance platform",
+                "stage": "component_bridging_pass_3",
+                "decision": "accepted",
+                "method": "component_bridge",
+                "final_score": 0.81,
+                "feature_vector": {
+                    "method": "component_bridge",
+                    "semantic_similarity": 0.83,
+                },
+                "evidence": {"method": "component_bridge"},
+            },
+        ],
+        selector_stats=None,
+    )
+
+    pool = edge_selector._collect_candidate_pool(ctx, state)
+
+    assert len(pool) == 1
+    item = pool[0]
+    assert item["method"] == "component_bridge"
+    assert item["edge"]["score"] == 0.81
+    assert item["feature_vector"]["method"] == "component_bridge"
+    assert "llm_decision_reject" not in item["feature_vector"]
+
+
+def test_collect_candidate_pool_preserves_hard_llm_reject_signal_across_higher_score_duplicate():
+    ctx = _ctx(selector_include_rejected_candidates=True)
+    state = SimpleNamespace(
+        unique_pairs=[
+            {
+                "hypernym": "energy systems",
+                "hyponym": "finance platform",
+                "score": 0.81,
+                "evidence": {"method": "component_bridge"},
+            }
+        ],
+        candidate_logs=[
+            {
+                "parent_label": "energy systems",
+                "child_label": "finance platform",
+                "stage": "initial_filter",
+                "decision": "rejected",
+                "method": "hearst_trigger_fallback",
+                "final_score": 0.45,
+                "rejection_reason": "llm_reject",
+                "feature_vector": {
+                    "method": "hearst_trigger_fallback",
+                    "llm_decision_reject": 1.0,
+                    "llm_hard_reject": 1.0,
+                    "llm_confidence": 0.95,
+                },
+                "evidence": {
+                    "method": "hearst_trigger_fallback",
+                    "llm": {"decision": "reject", "confidence": 0.95, "hard_reject": True},
+                },
+            },
+            {
+                "parent_label": "energy systems",
+                "child_label": "finance platform",
+                "stage": "component_bridging_pass_3",
+                "decision": "accepted",
+                "method": "component_bridge",
+                "final_score": 0.81,
+                "feature_vector": {
+                    "method": "component_bridge",
+                    "semantic_similarity": 0.83,
+                },
+                "evidence": {"method": "component_bridge"},
+            },
+        ],
+        selector_stats=None,
+    )
+
+    pool = edge_selector._collect_candidate_pool(ctx, state)
+
+    assert len(pool) == 1
+    item = pool[0]
+    assert item["edge"]["score"] == 0.81
+    assert item["feature_vector"]["llm_decision_reject"] == 1.0
+    assert item["feature_vector"]["llm_hard_reject"] == 1.0
+
+
+def test_collect_candidate_pool_skips_non_recoverable_rejected_candidates():
+    ctx = _ctx(selector_include_rejected_candidates=True)
+    state = SimpleNamespace(
+        unique_pairs=[],
+        candidate_logs=[
+            {
+                "parent_label": "energy systems",
+                "child_label": "finance platform",
+                "stage": "initial_filter",
+                "decision": "rejected",
+                "method": "hearst",
+                "final_score": 0.45,
+                "rejection_reason": "invalid_parent_label",
+                "feature_vector": {"semantic_similarity": 0.2},
+                "evidence": {"method": "hearst"},
+            },
+            {
+                "parent_label": "finance platform",
+                "child_label": "credit market",
+                "stage": "initial_filter",
+                "decision": "rejected",
+                "method": "hearst",
+                "final_score": 0.58,
+                "rejection_reason": "score_below_threshold",
+                "feature_vector": {"semantic_similarity": 0.4},
+                "evidence": {"method": "hearst"},
+            },
+        ],
+        selector_stats=None,
+    )
+
+    pool = edge_selector._collect_candidate_pool(ctx, state)
+
+    assert len(pool) == 1
+    assert pool[0]["edge"]["hyponym"] == "credit market"
 
 
 def test_select_edges_prioritizes_quality_then_connectivity(monkeypatch):
@@ -329,7 +623,7 @@ def test_selector_logs_and_apply_global_edge_selector_cover_success_and_fallback
     monkeypatch.setattr(
         edge_selector,
         "_select_edges",
-        lambda _ctx, _pool: (
+        lambda _ctx, _pool, **_kwargs: (
             selected,
             {"pool_size": len(pool), "selected": 1, "final_lcr": 1.0, "method_mix": {"component_bridge": 1}},
         ),
@@ -343,7 +637,7 @@ def test_selector_logs_and_apply_global_edge_selector_cover_success_and_fallback
 
     fallback_state = _state()
     monkeypatch.setattr(edge_selector, "_collect_candidate_pool", lambda _ctx, _state: pool)
-    monkeypatch.setattr(edge_selector, "_select_edges", lambda _ctx, _pool: ([], {"pool_size": len(pool)}))
+    monkeypatch.setattr(edge_selector, "_select_edges", lambda _ctx, _pool, **_kwargs: ([], {"pool_size": len(pool)}))
     fallback_stats = edge_selector.apply_global_edge_selector(ctx, fallback_state)
     assert fallback_stats["fallback"] is True
 
@@ -351,3 +645,126 @@ def test_selector_logs_and_apply_global_edge_selector_cover_success_and_fallback
     monkeypatch.setattr(edge_selector, "_collect_candidate_pool", lambda _ctx, _state: [])
     empty_stats = edge_selector.apply_global_edge_selector(ctx, empty_state)
     assert empty_stats["pool_size"] == 0
+
+
+def test_apply_global_edge_selector_falls_back_on_non_monotonic_regression(monkeypatch):
+    ctx = _ctx(selector_include_rejected_candidates=True)
+    baseline_edges = [
+        {"hypernym": "energy systems", "hyponym": "battery storage", "score": 0.91, "evidence": {"method": "hearst"}},
+        {"hypernym": "energy systems", "hyponym": "finance platform", "score": 0.82, "evidence": {"method": "component_bridge"}},
+    ]
+    state = SimpleNamespace(
+        unique_pairs=list(baseline_edges),
+        candidate_logs=[],
+        selector_stats=None,
+    )
+    pool = [
+        {
+            "edge": {"hypernym": "energy systems", "hyponym": "battery storage", "score": 0.91, "evidence": {"method": "hearst"}},
+            "method": "hearst",
+            "decisions": ["accepted"],
+            "feature_vector": {},
+            "source_set": ["preselector_graph"],
+        }
+    ]
+
+    monkeypatch.setattr(edge_selector, "_collect_candidate_pool", lambda _ctx, _state: pool)
+    monkeypatch.setattr(
+        edge_selector,
+        "_select_edges",
+        lambda _ctx, _pool, **_kwargs: (
+            [pool[0]["edge"]],
+            {"pool_size": len(pool), "selected": 1, "final_lcr": 0.5},
+        ),
+    )
+
+    stats = edge_selector.apply_global_edge_selector(ctx, state)
+
+    assert stats["fallback"] is True
+    assert stats["reason"] == "non_monotonic_regression"
+    assert state.unique_pairs == baseline_edges
+
+
+def test_repair_gate_blocks_weak_unjudged_and_llm_rejected_edges(monkeypatch):
+    ctx = _ctx(selector_score_floor=0.5, selector_min_bridge_score=0.5)
+    pool = [
+        {
+            "edge": {"hypernym": "energy systems", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "hearst"}},
+            "method": "hearst",
+            "decisions": ["accepted"],
+            "feature_vector": {},
+        },
+        {
+            "edge": {"hypernym": "energy systems", "hyponym": "finance platform", "score": 0.62, "evidence": {"method": "component_bridge"}},
+            "method": "component_bridge",
+            "decisions": ["accepted"],
+            "feature_vector": {"semantic_similarity": 0.8},
+        },
+            {
+                "edge": {
+                    "hypernym": "finance platform",
+                    "hyponym": "credit market",
+                    "score": 0.92,
+                    "evidence": {
+                        "method": "component_bridge",
+                        "llm": {
+                            "decision": "reject",
+                            "confidence": 0.95,
+                            "rejection_category": "generic_label",
+                            "hard_reject": True,
+                        },
+                    },
+                },
+                "method": "component_bridge",
+                "decisions": ["accepted"],
+                "feature_vector": {
+                    "semantic_similarity": 0.9,
+                    "llm_decision_reject": 1.0,
+                    "llm_hard_reject": 1.0,
+                },
+            },
+        ]
+    monkeypatch.setattr(edge_selector, "parent_validity_score", lambda _label, _freq: 0.9)
+    monkeypatch.setattr(edge_selector, "is_low_quality_label", lambda _label: False)
+    monkeypatch.setattr(edge_selector, "dedupe_pairs", lambda pairs: pairs)
+    monkeypatch.setattr(edge_selector, "remove_cycles", lambda pairs: pairs)
+    monkeypatch.setattr(edge_selector, "connectivity_critical_edge_keys", lambda *_args, **_kwargs: set())
+    monkeypatch.setattr(edge_selector, "cap_protected_edge_keys_by_parent", lambda _pairs, protected, _freq, max_per_parent=1: protected)
+    monkeypatch.setattr(edge_selector, "limit_parent_hubness", lambda pairs, _freq, max_children_per_parent=3, protected_edge_keys=None: pairs)
+    monkeypatch.setattr(edge_selector, "collapse_bidirectional_pairs", lambda pairs, _freq: pairs)
+
+    selected, _stats = edge_selector._select_edges(ctx, pool)
+    keys = {(edge["hypernym"], edge["hyponym"]) for edge in selected}
+
+    assert ("energy systems", "battery storage") in keys
+    assert ("energy systems", "finance platform") not in keys
+    assert ("finance platform", "credit market") not in keys
+
+
+def test_repair_gate_allows_llm_accepted_low_trust_edge(monkeypatch):
+    ctx = _ctx(selector_score_floor=0.5, selector_min_bridge_score=0.5)
+    pool = [
+        {
+            "edge": {
+                "hypernym": "energy systems",
+                "hyponym": "finance platform",
+                "score": 0.62,
+                "evidence": {"method": "component_bridge", "llm": {"decision": "accept"}},
+            },
+            "method": "component_bridge",
+            "decisions": ["accepted"],
+            "feature_vector": {"semantic_similarity": 0.4, "llm_decision_accept": 1.0},
+        },
+    ]
+    monkeypatch.setattr(edge_selector, "parent_validity_score", lambda _label, _freq: 0.9)
+    monkeypatch.setattr(edge_selector, "is_low_quality_label", lambda _label: False)
+    monkeypatch.setattr(edge_selector, "dedupe_pairs", lambda pairs: pairs)
+    monkeypatch.setattr(edge_selector, "remove_cycles", lambda pairs: pairs)
+    monkeypatch.setattr(edge_selector, "connectivity_critical_edge_keys", lambda *_args, **_kwargs: set())
+    monkeypatch.setattr(edge_selector, "cap_protected_edge_keys_by_parent", lambda _pairs, protected, _freq, max_per_parent=1: protected)
+    monkeypatch.setattr(edge_selector, "limit_parent_hubness", lambda pairs, _freq, max_children_per_parent=3, protected_edge_keys=None: pairs)
+    monkeypatch.setattr(edge_selector, "collapse_bidirectional_pairs", lambda pairs, _freq: pairs)
+
+    selected, _stats = edge_selector._select_edges(ctx, pool)
+
+    assert selected == [pool[0]["edge"]]

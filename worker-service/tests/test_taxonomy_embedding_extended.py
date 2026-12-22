@@ -128,3 +128,111 @@ def test_build_embedding_hierarchy_falls_back_to_kmeans(monkeypatch):
 
     assert edges
     assert any(edge["hypernym"] == "energy platform" for edge in edges)
+
+
+def test_build_embedding_hierarchy_skips_hard_quality_flag_terms(monkeypatch):
+    sentence_transformers = ModuleType("sentence_transformers")
+    hdbscan = ModuleType("hdbscan")
+
+    class FakeModel:
+        def encode(self, terms, show_progress_bar=False, normalize_embeddings=True):
+            mapping = {
+                "attention": [1.0, 0.0],
+                "decoder attention": [0.96, 0.04],
+                "attention mechanisms": [0.95, 0.05],
+                "full attention": [0.94, 0.06],
+                "right context": [0.0, 1.0],
+            }
+            return [mapping[term] for term in terms]
+
+    class FakeClusterer:
+        def __init__(self, **_kwargs):
+            pass
+
+        def fit_predict(self, _embeddings):
+            return [0, 0, 0, 0, 0]
+
+    sentence_transformers.SentenceTransformer = lambda _name: FakeModel()
+    hdbscan.HDBSCAN = FakeClusterer
+    monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
+    monkeypatch.setitem(sys.modules, "hdbscan", hdbscan)
+    monkeypatch.setattr(taxonomy_embedding, "is_low_quality_label", lambda _label: False)
+
+    edges = taxonomy_embedding.build_embedding_hierarchy(
+        [
+            _concept("attention", 0.9),
+            _concept("decoder attention", 0.85),
+            _concept("attention mechanisms", 0.84),
+            _concept("full attention", 0.8),
+            _concept("right context", 0.75),
+        ],
+        similarity_threshold=0.5,
+        parent_pool_size=2,
+        max_children_per_parent=2,
+        adaptive_percentile=40,
+        concept_doc_freq={
+            "attention": 8,
+            "decoder attention": 4,
+            "attention mechanisms": 4,
+            "full attention": 3,
+            "right context": 3,
+        },
+        min_parent_doc_freq=1,
+    )
+
+    assert edges
+    assert all(edge["hyponym"] != "full attention" for edge in edges)
+    assert all(edge["hyponym"] != "right context" for edge in edges)
+
+
+def test_build_embedding_hierarchy_prefers_general_parent_over_more_specific_central_neighbor(monkeypatch):
+    sentence_transformers = ModuleType("sentence_transformers")
+    hdbscan = ModuleType("hdbscan")
+
+    class FakeModel:
+        def encode(self, terms, show_progress_bar=False, normalize_embeddings=True):
+            mapping = {
+                "model": [1.0, 0.0],
+                "language model": [0.99, 0.01],
+                "decoder model": [0.985, 0.015],
+                "attention mechanism": [0.0, 1.0],
+            }
+            return [mapping[term] for term in terms]
+
+    class FakeClusterer:
+        def __init__(self, **_kwargs):
+            pass
+
+        def fit_predict(self, _embeddings):
+            return [0, 0, 0, 1]
+
+    sentence_transformers.SentenceTransformer = lambda _name: FakeModel()
+    hdbscan.HDBSCAN = FakeClusterer
+    monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
+    monkeypatch.setitem(sys.modules, "hdbscan", hdbscan)
+    monkeypatch.setattr(taxonomy_embedding, "is_low_quality_label", lambda _label: False)
+
+    edges = taxonomy_embedding.build_embedding_hierarchy(
+        [
+            _concept("model", 0.72),
+            _concept("language model", 0.96),
+            _concept("decoder model", 0.83),
+            _concept("attention mechanism", 0.7),
+        ],
+        similarity_threshold=0.5,
+        parent_pool_size=2,
+        max_children_per_parent=2,
+        adaptive_percentile=30,
+        concept_doc_freq={
+            "model": 12,
+            "language model": 7,
+            "decoder model": 4,
+            "attention mechanism": 2,
+        },
+        min_parent_doc_freq=1,
+    )
+
+    assert any(
+        edge["hypernym"] == "model" and edge["hyponym"] == "decoder model"
+        for edge in edges
+    )

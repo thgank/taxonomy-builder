@@ -6,11 +6,22 @@ from app.pipeline.taxonomy_build.build_types import BuildContext, BuildState
 from app.pipeline.taxonomy_build.edge_filters import edge_rejection_reason, parent_validity_score
 from app.pipeline.taxonomy_build.edge_scoring import (
     adaptive_method_thresholds,
-    blend_scores,
     edge_method,
     edge_min_score,
     threshold_from_profile,
 )
+from app.pipeline.taxonomy_build.family_taxonomy import (
+    build_backbone_candidate_edges,
+    filter_family_compatible_edges,
+)
+from app.pipeline.taxonomy_build.hypernym_ranker_features import build_ranker_feature_map
+from app.pipeline.taxonomy_build.hypernym_features import build_hypernym_features
+from app.pipeline.taxonomy_build.hypernym_scorer import score_hypernym_candidate
+from app.pipeline.taxonomy_build.lexical_specialization import (
+    extract_domain_head_parent_pairs,
+    extract_lexical_specialization_pairs,
+)
+from app.pipeline.taxonomy_build.llm_edge_judge import apply_llm_to_candidates, should_force_accept
 from app.pipeline.taxonomy_build.pair_ops import (
     collapse_bidirectional_pairs,
     compute_pair_cooccurrence,
@@ -94,7 +105,9 @@ def extract_edge_features(
     )
     cooc = float(cooc_support.get((parent, child), 0.0))
     parent_validity = parent_validity_score(parent, ctx.concept_doc_freq)
-    return {
+    features = {
+        "parent_label": parent,
+        "child_label": child,
         "method": method,
         "lang": _infer_edge_lang(ctx, parent, child),
         "base_score": float(edge.get("score", 0.0)),
@@ -108,11 +121,39 @@ def extract_edge_features(
         "token_len_gap": float(len(tokenize(parent)) - len(tokenize(child))),
         "projected_parent_outdegree": float(parent_degree.get(parent, 0)),
     }
+    features.update(
+        build_hypernym_features(
+            ctx,
+            parent,
+            child,
+            method=method,
+            semantic=semantic,
+            lexical=lexical,
+            cooc=cooc,
+        )
+    )
+    return features
 
 
 def predict_ranker_score(ctx: BuildContext, features: dict[str, float | str]) -> float | None:
-    if not ctx.settings.edge_ranker_enabled or ctx.ranker is None:
+    if ctx.ranker is None:
         return None
+    parent = str(features.get("parent_label", "") or "").strip()
+    child = str(features.get("child_label", "") or "").strip()
+    if not parent or not child:
+        return None
+    if getattr(ctx.settings, "enable_hypernym_ranker", False) and hasattr(ctx.ranker, "score"):
+        try:
+            if (
+                getattr(ctx.settings, "hypernym_ranker_require_family_compatibility", True)
+                and float(features.get("cross_family", 0.0) or 0.0) > 0.0
+                and float(features.get("family_overlap_count", 0.0) or 0.0) <= 0.0
+                and float(features.get("backbone_bridge", 0.0) or 0.0) <= 0.0
+            ):
+                return None
+            return float(ctx.ranker.score(child=child, parent=parent, features=features))
+        except Exception:
+            return None
     try:
         model = ctx.ranker
         model_obj = model
@@ -126,7 +167,8 @@ def predict_ranker_score(ctx: BuildContext, features: dict[str, float | str]) ->
             names = list(getattr(model_obj, "feature_names_in_"))
         else:
             names = sorted(k for k, v in features.items() if isinstance(v, (int, float)))
-        vector = [[float(features.get(name, 0.0) or 0.0) for name in names]]
+        numeric_features = build_ranker_feature_map(parent=parent, child=child, base_features=features)
+        vector = [[float(numeric_features.get(name, 0.0) or 0.0) for name in names]]
         if hasattr(model_obj, "predict_proba"):
             proba = model_obj.predict_proba(vector)
             if proba is not None and len(proba) > 0:
@@ -137,6 +179,41 @@ def predict_ranker_score(ctx: BuildContext, features: dict[str, float | str]) ->
     except Exception:
         return None
     return None
+
+
+def _ranker_blend_alpha(ctx: BuildContext) -> float:
+    if getattr(ctx.settings, "enable_hypernym_ranker", False):
+        return 0.68
+    return float(getattr(ctx.settings, "edge_ranker_blend_alpha", 0.45))
+
+
+def _prune_ranked_candidates_per_child(
+    ctx: BuildContext,
+    scored_candidates: list[dict],
+) -> list[dict]:
+    if not getattr(ctx.settings, "enable_hypernym_ranker", False):
+        return scored_candidates
+    top_k = max(1, int(getattr(ctx.settings, "hypernym_ranker_top_k", 8) or 8))
+    buckets: dict[str, list[dict]] = {}
+    ordered_children: list[str] = []
+    for item in scored_candidates:
+        child = str((item.get("edge") or {}).get("hyponym", "") or "")
+        if child not in buckets:
+            buckets[child] = []
+            ordered_children.append(child)
+        buckets[child].append(item)
+    kept: list[dict] = []
+    for child in ordered_children:
+        items = sorted(
+            buckets[child],
+            key=lambda item: (
+                float(item.get("ranker_score", -1.0) if item.get("ranker_score") is not None else -1.0),
+                float(item.get("final_score", 0.0) or 0.0),
+            ),
+            reverse=True,
+        )
+        kept.extend(items[:top_k])
+    return kept
 
 
 def _risk_score(features: dict[str, float | str], final_score: float, rejected_reason: str | None) -> float:
@@ -166,6 +243,11 @@ def build_candidate_log(
     child = ctx.concept_map.get(edge["hyponym"])
     final_score = float(edge.get("score", 0.0))
     risk = _risk_score(features, final_score, rejection_reason)
+    feature_vector = dict(features)
+    if ranker_score is not None:
+        feature_vector["ranker_score"] = round(float(ranker_score), 6)
+    if evidence_score is not None:
+        feature_vector["evidence_score"] = round(float(evidence_score), 6)
     return {
         "taxonomy_version_id": ctx.taxonomy_version_id,
         "collection_id": ctx.collection_id,
@@ -183,7 +265,7 @@ def build_candidate_log(
         "decision": decision,
         "risk_score": risk,
         "rejection_reason": rejection_reason,
-        "feature_vector": dict(features),
+        "feature_vector": feature_vector,
         "evidence": edge.get("evidence", {}),
         "min_score": min_score,
     }
@@ -220,6 +302,7 @@ def build_all_relation_candidates(ctx: BuildContext) -> list[dict]:
             hearst_pairs.extend(hearst_soft_pairs)
         if hearst_trigger_pairs:
             hearst_pairs.extend(hearst_trigger_pairs)
+        hearst_pairs = filter_family_compatible_edges(ctx, hearst_pairs)
         all_pairs.extend(hearst_pairs)
         add_job_event(
             ctx.session,
@@ -239,7 +322,11 @@ def build_all_relation_candidates(ctx: BuildContext) -> list[dict]:
             adaptive_percentile=ctx.settings.adaptive_percentile,
             concept_doc_freq=ctx.concept_doc_freq,
             min_parent_doc_freq=ctx.settings.min_parent_doc_freq,
+            family_map=ctx.family_map,
+            primary_family_by_concept=ctx.primary_family_by_concept,
+            backbone_roots=ctx.backbone_roots,
         )
+        emb_pairs = filter_family_compatible_edges(ctx, emb_pairs)
         all_pairs.extend(emb_pairs)
         add_job_event(
             ctx.session,
@@ -248,6 +335,44 @@ def build_all_relation_candidates(ctx: BuildContext) -> list[dict]:
             f"Embedding clustering found {len(emb_pairs)} relations",
         )
         update_job_status(ctx.session, ctx.job_id, "RUNNING", progress=60)
+    if ctx.method in ("embedding", "hybrid"):
+        lexical_pairs = extract_lexical_specialization_pairs(
+            ctx.concepts,
+            ctx.concept_doc_freq,
+            min_parent_doc_freq=ctx.settings.min_parent_doc_freq,
+            max_pairs=max(6, len(ctx.concepts) // 5),
+        )
+        if lexical_pairs:
+            all_pairs.extend(lexical_pairs)
+            add_job_event(
+                ctx.session,
+                ctx.job_id,
+                "INFO",
+                f"Lexical specialization found {len(lexical_pairs)} relations",
+            )
+        domain_head_pairs = extract_domain_head_parent_pairs(
+            ctx.concepts,
+            ctx.concept_doc_freq,
+            min_parent_doc_freq=ctx.settings.min_parent_doc_freq,
+            max_pairs=max(8, len(ctx.concepts) // 4),
+        )
+        if domain_head_pairs:
+            all_pairs.extend(domain_head_pairs)
+            add_job_event(
+                ctx.session,
+                ctx.job_id,
+                "INFO",
+                f"Domain head parent recovery found {len(domain_head_pairs)} relations",
+            )
+        backbone_pairs = build_backbone_candidate_edges(ctx)
+        if backbone_pairs:
+            all_pairs.extend(backbone_pairs)
+            add_job_event(
+                ctx.session,
+                ctx.job_id,
+                "INFO",
+                f"Backbone family induction found {len(backbone_pairs)} relations",
+            )
     return all_pairs
 
 
@@ -273,7 +398,7 @@ def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
     accepted_pairs: list[dict] = []
     deferred_pairs: list[dict] = []
     candidate_logs: list[dict] = []
-    rejected = 0
+    scored_candidates: list[dict] = []
     soft_reject_reasons = {"score_below_threshold", "low_semantic_evidence", "single_to_single"}
     for edge in unique_pairs:
         method = edge_method(edge)
@@ -302,13 +427,20 @@ def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
         )
         composite = max(0.0, min(1.0, (method_w * base) + (0.20 * cooc) + (0.18 * parent_validity)))
         ranker_score = predict_ranker_score(ctx, features)
-        if ranker_score is not None and ranker_score < ctx.settings.edge_ranker_min_confidence:
+        min_ranker_score = (
+            float(getattr(ctx.settings, "hypernym_ranker_min_score", 0.60))
+            if getattr(ctx.settings, "enable_hypernym_ranker", False)
+            else float(getattr(ctx.settings, "edge_ranker_min_confidence", 0.40))
+        )
+        if ranker_score is not None and ranker_score < min_ranker_score:
             ranker_score = None
-        final_score = blend_scores(
+        final_score = score_hypernym_candidate(
+            method=method,
             base_score=composite,
+            features=features,
             ranker_score=ranker_score,
             evidence_score=evidence_score if ctx.settings.evidence_linking_enabled else None,
-            ranker_alpha=ctx.settings.edge_ranker_blend_alpha,
+            ranker_alpha=_ranker_blend_alpha(ctx),
             evidence_alpha=0.12,
         )
         edge["score"] = round(final_score, 4)
@@ -326,6 +458,69 @@ def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
             edge["evidence"] = ev
 
         reason = edge_rejection_reason(edge, ctx.concept_doc_freq, min_score)
+        scored_candidates.append(
+            {
+                "edge": edge,
+                "features": features,
+                "min_score": min_score,
+                "ranker_score": ranker_score,
+                "evidence_score": evidence_score,
+                "final_score": final_score,
+                "rejection_reason": reason,
+            }
+        )
+
+    scored_candidates = _prune_ranked_candidates_per_child(ctx, scored_candidates)
+
+    llm_applied = apply_llm_to_candidates(ctx, scored_candidates)
+    if llm_applied:
+        add_job_event(
+            ctx.session,
+            ctx.job_id,
+            "INFO",
+            f"LLM edge judge scored {llm_applied} candidate relations",
+        )
+
+    rejected = 0
+    for item in scored_candidates:
+        edge = item["edge"]
+        features = item["features"]
+        min_score = float(item["min_score"])
+        ranker_score = item["ranker_score"]
+        evidence_score = item["evidence_score"]
+        if item.get("llm_reversed"):
+            llm_features = {k: v for k, v in features.items() if str(k).startswith("llm_")}
+            features = extract_edge_features(ctx, edge, cooc_support, parent_degree)
+            features.update(llm_features)
+            item["features"] = features
+            method = edge_method(edge)
+            default_min_score = edge_min_score(edge, min_edge_accept_score, method_thresholds)
+            if ctx.settings.adaptive_thresholds_enabled:
+                prof_min = threshold_from_profile(
+                    ctx.threshold_profile,
+                    method=method,
+                    lang=str(features.get("lang", "")),
+                    fallback=default_min_score,
+                )
+                method_thresholds[method] = prof_min
+                min_score = float(prof_min)
+            else:
+                min_score = default_min_score
+            cooc = float(features["cooccurrence_support"])
+            evidence_score = (
+                (0.65 * float(features["semantic_similarity"]))
+                + (0.25 * float(features["lexical_similarity"]))
+                + (0.10 * cooc)
+            )
+            item["min_score"] = min_score
+            item["evidence_score"] = evidence_score
+        reason = (
+            item.get("rejection_reason")
+            if item.get("llm_forced_reject")
+            else edge_rejection_reason(edge, ctx.concept_doc_freq, min_score)
+        )
+        if should_force_accept(item, reason):
+            reason = None
         if reason is None:
             accepted_pairs.append(edge)
             candidate_logs.append(
@@ -373,5 +568,7 @@ def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
         min_edge_accept_score=min_edge_accept_score,
         method_thresholds=method_thresholds,
         candidate_logs=candidate_logs,
-        ranker_enabled=ctx.settings.edge_ranker_enabled and ctx.ranker is not None,
+        ranker_enabled=ctx.ranker is not None and (
+            ctx.settings.edge_ranker_enabled or getattr(ctx.settings, "enable_hypernym_ranker", False)
+        ),
     )

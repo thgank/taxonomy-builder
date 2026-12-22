@@ -2,7 +2,10 @@ from types import SimpleNamespace
 
 from app.pipeline.term_extraction_cleaning import (
     compile_term_pattern,
+    concept_quality_flags,
     functional_terms_for_lang,
+    has_hard_concept_flags,
+    is_generic_anchor_term,
     is_functional_phrase,
     is_noise_term,
     is_noise_token,
@@ -80,3 +83,25 @@ def test_normalize_term_lemmatizes_and_removes_generic_connectors():
     assert normalize_term("Commercial Banks", fake_nlp) == "commercial bank"
     assert normalize_term("service and bank") == "bank"
     assert normalize_term("12345") is None
+
+
+def test_concept_quality_flags_detect_contextual_and_artifact_terms():
+    assert "contextual_phrase" in concept_quality_flags("each model")
+    assert "contextual_phrase" in concept_quality_flags("every task")
+    assert "contextual_phrase" in concept_quality_flags("how much")
+    assert "contextual_phrase" in concept_quality_flags("all tasks")
+    assert "contextual_phrase" in concept_quality_flags("full attention")
+    assert "contextual_phrase" in concept_quality_flags("right context")
+    assert "truncated_fragment" in concept_quality_flags("sentence embed")
+    assert "document_artifact" in concept_quality_flags("see appendix")
+    assert "evaluation_artifact" in concept_quality_flags("outperforms bert")
+    assert "evaluation_artifact" in concept_quality_flags("choice qa")
+    assert "evaluation_artifact" in concept_quality_flags("per dataset")
+    assert "evaluation_artifact" in concept_quality_flags("success rate")
+    assert "document_artifact" in concept_quality_flags("correct answer")
+    assert "weak_single_anchor" in concept_quality_flags("choices")
+    assert "weak_single_anchor" in concept_quality_flags("model")
+    assert is_generic_anchor_term("model") is True
+    assert has_hard_concept_flags("model") is False
+    assert has_hard_concept_flags("full attention") is True
+    assert concept_quality_flags("attention mechanisms") == set()

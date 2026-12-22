@@ -74,6 +74,8 @@ def test_load_build_context_assembles_all_runtime_inputs(monkeypatch):
     ]
     fake_settings = SimpleNamespace(
         threshold_profile_name="default",
+        enable_hypernym_ranker=True,
+        hypernym_ranker_model_path="/tmp/hypernym.joblib",
         edge_ranker_enabled=True,
         edge_ranker_model_path="/tmp/missing.joblib",
         evidence_linking_enabled=True,
@@ -83,6 +85,7 @@ def test_load_build_context_assembles_all_runtime_inputs(monkeypatch):
     monkeypatch.setattr(build_context, "load_build_settings", lambda params, concept_count: fake_settings)
     monkeypatch.setattr(build_context, "compute_concept_doc_freq", lambda session, concepts: {"battery storage": 3})
     monkeypatch.setattr(build_context, "_load_threshold_profile", lambda session, collection_id, profile_name: ("profile-1", {"min_edge_accept_score": 0.7}))
+    monkeypatch.setattr(build_context, "load_hypernym_ranker", lambda model_path: {"model": "hypernym"})
     monkeypatch.setattr(build_context, "_load_edge_ranker", lambda model_path: {"model": "loaded"})
     monkeypatch.setattr(build_context, "_build_evidence_index", lambda session, concepts, max_per_concept: {"battery storage": [{"snippet": "evidence"}]})
 
@@ -99,5 +102,7 @@ def test_load_build_context_assembles_all_runtime_inputs(monkeypatch):
     assert ctx.concept_doc_freq["battery storage"] == 3
     assert ctx.dominant_lang == "en"
     assert ctx.threshold_profile_id == "profile-1"
-    assert ctx.ranker == {"model": "loaded"}
+    assert ctx.ranker == {"model": "hypernym"}
     assert ctx.evidence_index["battery storage"][0]["snippet"] == "evidence"
+    assert ctx.concept_metadata["battery storage"].head == "storage"
+    assert "battery storage" in ctx.alias_groups["battery storage"]

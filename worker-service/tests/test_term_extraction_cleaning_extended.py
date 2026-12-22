@@ -1,5 +1,7 @@
 from app.pipeline.term_extraction_cleaning import (
     functional_terms_for_lang,
+    has_hard_concept_flags,
+    is_generic_anchor_term,
     is_functional_phrase,
     is_noise_term,
     is_noise_token,
@@ -83,6 +85,20 @@ def test_normalize_term_covers_noise_and_cleanup_paths():
     assert normalize_term("one two three four five") is None
     assert normalize_term("battery battery") is None
     assert normalize_term("data science") == "data science"
+    assert normalize_term("each model") is None
+    assert normalize_term("every task") is None
+    assert normalize_term("how much") is None
+    assert normalize_term("all tasks") is None
+    assert normalize_term("full attention") is None
+    assert normalize_term("right context") is None
+    assert normalize_term("sentence embed") is None
+    assert normalize_term("see appendix") is None
+    assert normalize_term("outperforms bert") is None
+    assert normalize_term("correct answer") is None
+    assert normalize_term("model") == "model"
+    assert normalize_term("attention mechanisms") == "attention mechanisms"
+    assert normalize_term("decoder attention") == "decoder attention"
+    assert normalize_term("training dataset") == "training dataset"
 
 
 def test_cleaning_helpers_cover_remaining_rejection_branches():
@@ -97,3 +113,5 @@ def test_cleaning_helpers_cover_remaining_rejection_branches():
     assert normalize_term("Service", _Nlp({"service": [_Token("service", lemma="service")]})) is None
     assert normalize_term("and service") is None
     assert normalize_term("bank and the") is None
+    assert is_generic_anchor_term("training") is True
+    assert has_hard_concept_flags("see appendix") is True

@@ -72,6 +72,81 @@ def test_on_message_terminal_stage_marks_success(monkeypatch):
     channel.basic_ack.assert_called_once_with(delivery_tag=2)
 
 
+def test_on_message_terminal_ack_failure_does_not_flip_job_to_retrying(monkeypatch):
+    session = MagicMock()
+    channel = MagicMock()
+    channel.basic_ack.side_effect = EOFError("Transport indicated EOF")
+    method = SimpleNamespace(delivery_tag=12, routing_key="evaluate", exchange="taxonomy")
+    properties = SimpleNamespace(headers={})
+    updates = []
+    events = []
+    released = []
+    monkeypatch.setattr(consumer, "get_session", lambda: session)
+    monkeypatch.setattr(
+        consumer,
+        "update_job_status",
+        lambda session, job_id, status, **kwargs: updates.append((status, kwargs)),
+    )
+    monkeypatch.setattr(
+        consumer,
+        "add_job_event",
+        lambda session, job_id, level, message: events.append((level, message)),
+    )
+    monkeypatch.setattr(consumer, "is_job_cancelled", lambda session, job_id: False)
+    monkeypatch.setattr(consumer, "_release_collection_lock", lambda session, job_id: released.append(job_id))
+
+    consumer._on_message(
+        lambda session, msg: None,
+        channel,
+        method,
+        properties,
+        json.dumps({"jobId": "job-12", "jobType": "FULL_PIPELINE"}).encode(),
+    )
+
+    assert any(status == "SUCCESS" for status, _ in updates)
+    assert not any(status == "RETRYING" for status, _ in updates)
+    assert released == ["job-12"]
+    assert events[-1][1] == "Pipeline completed (terminal stage: evaluate)"
+    channel.basic_publish.assert_not_called()
+    channel.basic_ack.assert_called_once_with(delivery_tag=12)
+
+
+def test_on_message_non_terminal_ack_failure_after_publish_does_not_retry(monkeypatch):
+    session = MagicMock()
+    channel = MagicMock()
+    channel.basic_ack.side_effect = EOFError("Transport indicated EOF")
+    method = SimpleNamespace(delivery_tag=13, routing_key="build", exchange="taxonomy")
+    properties = SimpleNamespace(headers={})
+    updates = []
+    events = []
+    monkeypatch.setattr(consumer, "get_session", lambda: session)
+    monkeypatch.setattr(
+        consumer,
+        "update_job_status",
+        lambda session, job_id, status, **kwargs: updates.append((status, kwargs)),
+    )
+    monkeypatch.setattr(
+        consumer,
+        "add_job_event",
+        lambda session, job_id, level, message: events.append((level, message)),
+    )
+    monkeypatch.setattr(consumer, "is_job_cancelled", lambda session, job_id: False)
+
+    consumer._on_message(
+        lambda session, msg: None,
+        channel,
+        method,
+        properties,
+        json.dumps({"jobId": "job-13", "jobType": "FULL_PIPELINE"}).encode(),
+    )
+
+    assert any(status == "RUNNING" and kwargs.get("current_stage") == "build" for status, kwargs in updates)
+    assert not any(status == "RETRYING" for status, _ in updates)
+    channel.basic_publish.assert_called_once()
+    channel.basic_ack.assert_called_once_with(delivery_tag=13)
+    assert not any("Worker error" in message for _level, message in events)
+
+
 def test_on_message_acknowledges_cancelled_job_without_rerouting(monkeypatch):
     session = MagicMock()
     channel = MagicMock()

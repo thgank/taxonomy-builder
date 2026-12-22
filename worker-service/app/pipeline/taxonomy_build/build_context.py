@@ -14,6 +14,11 @@ from app.db import (
     TaxonomyThresholdProfile,
 )
 from app.pipeline.taxonomy_build.build_types import BuildContext
+from app.pipeline.taxonomy_build.concept_families import infer_concept_families
+from app.pipeline.taxonomy_build.concept_normalization import alias_groups, build_concept_metadata
+from app.pipeline.taxonomy_build.backbone_induction import induce_backbone
+from app.pipeline.taxonomy_build.family_assignment import build_family_assignments
+from app.pipeline.taxonomy_build.hypernym_ranker_loader import load_hypernym_ranker
 from app.pipeline.taxonomy_build.pair_ops import compute_concept_doc_freq
 from app.pipeline.taxonomy_build_settings import load_build_settings
 
@@ -112,6 +117,11 @@ def load_build_context(
     concept_map = {c.canonical: c for c in concepts}
     concept_doc_freq = compute_concept_doc_freq(session, concepts)
     concept_scores = {c.canonical: float(c.score or 0.0) for c in concepts}
+    concept_metadata = build_concept_metadata(concepts, concept_doc_freq, concept_scores)
+    normalized_alias_groups = alias_groups(concept_metadata)
+    family_map, families, family_roots = infer_concept_families(concept_metadata)
+    family_assignments = build_family_assignments(concept_metadata, family_map, families)
+    backbone = induce_backbone(concept_metadata, family_map, families, family_roots)
 
     docs = (
         session.query(Document)
@@ -138,7 +148,9 @@ def load_build_context(
         settings.threshold_profile_name,
     )
     ranker = None
-    if settings.edge_ranker_enabled:
+    if settings.enable_hypernym_ranker:
+        ranker = load_hypernym_ranker(settings.hypernym_ranker_model_path)
+    if ranker is None and settings.edge_ranker_enabled:
         ranker = _load_edge_ranker(settings.edge_ranker_model_path)
     evidence_index: dict[str, list[dict]] = {}
     if settings.evidence_linking_enabled:
@@ -169,4 +181,12 @@ def load_build_context(
         threshold_profile=threshold_profile,
         ranker=ranker,
         evidence_index=evidence_index,
+        concept_metadata=concept_metadata,
+        alias_groups=normalized_alias_groups,
+        family_map=family_map,
+        family_assignments=family_assignments,
+        family_roots=backbone.family_roots,
+        backbone_roots=backbone.roots,
+        primary_family_by_concept=backbone.primary_family_by_concept,
+        backbone_edges=backbone.root_edges,
     )

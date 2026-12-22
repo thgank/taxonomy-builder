@@ -30,17 +30,29 @@ def _ctx(**settings_overrides):
         coverage_recovery_max_links=4,
         evidence_linking_enabled=False,
         evidence_top_k=2,
+        llm_edge_judge_enabled=False,
         max_children_per_parent=3,
         hubness_protected_max_per_parent=1,
         quality_thresholds={"max_hubness": 2},
     )
     for key, value in settings_overrides.items():
         setattr(settings, key, value)
+    concept_labels = [
+        "energy systems",
+        "battery energy systems",
+        "battery storage",
+        "grid support",
+    ]
+    concept_map = {
+        label: SimpleNamespace(id=label, canonical=label, lang="en")
+        for label in concept_labels
+    }
     return SimpleNamespace(
         session=SimpleNamespace(),
         job_id="job-1",
         collection_id="col-1",
         taxonomy_version_id="tax-1",
+        params={},
         settings=settings,
         concepts=[
             SimpleNamespace(canonical="energy systems"),
@@ -48,12 +60,8 @@ def _ctx(**settings_overrides):
             SimpleNamespace(canonical="battery storage"),
             SimpleNamespace(canonical="grid support"),
         ],
-        concept_labels=[
-            "energy systems",
-            "battery energy systems",
-            "battery storage",
-            "grid support",
-        ],
+        concept_labels=concept_labels,
+        concept_map=concept_map,
         concept_doc_freq={
             "energy systems": 9,
             "battery energy systems": 8,
@@ -66,7 +74,10 @@ def _ctx(**settings_overrides):
             "battery storage": 0.7,
             "grid support": 0.6,
         },
+        chunks=[],
+        threshold_profile={},
         evidence_index={},
+        dominant_lang="en",
     )
 
 
@@ -122,12 +133,14 @@ def test_run_root_consolidation_adds_parent_link_and_logs(monkeypatch):
     events = []
 
     monkeypatch.setattr(build_recovery_quality, "parent_validity_score", lambda _label, _freq: 0.9)
-    monkeypatch.setattr(build_recovery_quality, "connectivity_min_score", lambda edge, _min_score, recovery_mode=False: edge["score"] - 0.1)
-    monkeypatch.setattr(build_recovery_quality, "edge_min_score", lambda *_args, **_kwargs: 0.5)
-    monkeypatch.setattr(build_recovery_quality, "edge_rejection_reason", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(build_recovery_quality, "dedupe_pairs", lambda pairs: pairs)
     monkeypatch.setattr(build_recovery_quality, "collapse_bidirectional_pairs", lambda pairs, _freq: pairs)
     monkeypatch.setattr(build_recovery_quality, "remove_cycles", lambda pairs: pairs)
+    monkeypatch.setattr(
+        build_recovery_quality,
+        "_accept_new_edges",
+        lambda _ctx, _state, _current, new_pairs, **_kwargs: new_pairs[:1],
+    )
     monkeypatch.setattr(build_recovery_quality, "add_job_event", lambda _session, _job_id, _level, message: events.append(message))
 
     build_recovery_quality._run_root_consolidation(ctx, state)
@@ -221,6 +234,11 @@ def test_run_connectivity_repair_generates_candidates_repairs_and_logs(monkeypat
             },
         ),
     )
+    monkeypatch.setattr(
+        build_recovery_quality,
+        "_accept_new_edges",
+        lambda _ctx, _state, _current, new_pairs, **_kwargs: new_pairs[:1],
+    )
     monkeypatch.setattr(build_recovery_quality, "dedupe_pairs", lambda pairs: pairs)
     monkeypatch.setattr(build_recovery_quality, "collapse_bidirectional_pairs", lambda pairs, _freq: pairs)
     monkeypatch.setattr(build_recovery_quality, "largest_component_ratio_from_pairs", lambda _pairs, _labels: 0.95)
@@ -236,7 +254,7 @@ def test_run_connectivity_repair_generates_candidates_repairs_and_logs(monkeypat
     assert len(state.connectivity_candidate_pool) == 2
     assert any(edge["hyponym"] == "grid support" for edge in state.unique_pairs)
     assert any("Connectivity repair target" in message for message in events)
-    assert any("Connectivity repair added 1 edges" in message for message in events)
+    assert any("Connectivity repair added 1/1 edges" in message for message in events)
 
 
 def test_run_coverage_recovery_uses_second_pass_and_logs(monkeypatch):
@@ -253,9 +271,11 @@ def test_run_coverage_recovery_uses_second_pass_and_logs(monkeypatch):
 
     monkeypatch.setattr(build_recovery_quality, "coverage_from_pairs", lambda _pairs, _labels: next(coverage_values))
     monkeypatch.setattr(build_recovery_quality, "safe_link_orphans", lambda *_args, **_kwargs: next(orphan_batches))
-    monkeypatch.setattr(build_recovery_quality, "connectivity_min_score", lambda edge, _min_score, recovery_mode=False: edge["score"] - 0.1)
-    monkeypatch.setattr(build_recovery_quality, "edge_min_score", lambda *_args, **_kwargs: 0.5)
-    monkeypatch.setattr(build_recovery_quality, "edge_rejection_reason", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        build_recovery_quality,
+        "_accept_new_edges",
+        lambda _ctx, _state, _current, new_pairs, **_kwargs: new_pairs,
+    )
     monkeypatch.setattr(build_recovery_quality, "dedupe_pairs", lambda pairs: pairs)
     monkeypatch.setattr(build_recovery_quality, "collapse_bidirectional_pairs", lambda pairs, _freq: pairs)
     monkeypatch.setattr(build_recovery_quality, "add_job_event", lambda _session, _job_id, _level, message: events.append(message))

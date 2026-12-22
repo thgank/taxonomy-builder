@@ -1,7 +1,10 @@
 """
 Unit tests for taxonomy text normalization and fuzzy concept matching.
 """
+from types import SimpleNamespace
+
 from app.pipeline.taxonomy_text import (
+    extract_hearst_trigger_pairs,
     find_closest_concept,
     is_low_quality_label,
     normalize_candidate,
@@ -45,3 +48,21 @@ class TestFindClosestConcept:
             {"retail bank", "commercial bank", "loan portfolio"},
         )
         assert concept is None
+
+
+class TestHearstTriggerFallback:
+    def test_skips_contextual_phrase_pairs(self):
+        chunk = SimpleNamespace(
+            id="chunk-1",
+            text="BERT uses both left and right context in all layers.",
+        )
+
+        pairs = extract_hearst_trigger_pairs(
+            [chunk],
+            {"bert", "right context"},
+            lang="en",
+            concept_doc_freq={"bert": 3, "right context": 3},
+            max_pairs=5,
+        )
+
+        assert pairs == []
