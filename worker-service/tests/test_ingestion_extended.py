@@ -31,6 +31,18 @@ def test_extract_text_html_and_plain_strip_noise(tmp_path):
     assert ingestion.extract_text_plain(str(txt_path)) == "plain content"
 
 
+def test_links_and_bold_text_do_not_split_an_html_sentence(tmp_path):
+    page = tmp_path / "page.html"
+    page.write_text(
+        "<!DOCTYPE html><!-- draft --><h1>Robots</h1><p>A <a href='#'>robot</a>\n is a <b>machine</b>.</p><ul><li>arm</li></ul>",
+        encoding="utf-8",
+    )
+
+    paragraphs = [part for part in ingestion.extract_text_html(str(page)).split("\n\n") if part.strip()]
+
+    assert paragraphs == ["Robots", "A robot is a machine.", "arm"]
+
+
 def test_handle_import_returns_when_no_new_documents(monkeypatch):
     session = MagicMock()
     session.query.return_value = _query_all([])

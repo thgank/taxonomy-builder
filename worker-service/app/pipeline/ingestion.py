@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,9 @@ LIGATURE_REPLACEMENTS = str.maketrans(
         "—": "-",
         "−": "-",
         "\u00ad": "",
+        # Stress marks of Russian dictionaries, "боле́знь": the letters that have a composed form are composed by now.
+        "\u0300": "",
+        "\u0301": "",
     }
 )
 SINGLE_CHAR_LAYOUT_LINE_RE = re.compile(r"^(?:[A-Za-z0-9]|\]|\[|\.|:|\+|-)$")
@@ -63,8 +68,28 @@ INLINE_ARXIV_ID_RE = re.compile(
     re.IGNORECASE,
 )
 CID_MARKER_RE = re.compile(r"\(cid:\d+\)")
-REFERENCE_PARAGRAPH_RE = re.compile(r"^(?:\[\d+\]\s+.+|references\b.*)$", re.IGNORECASE)
-CONTENTS_PARAGRAPH_RE = re.compile(r"^contents\b", re.IGNORECASE)
+REFERENCE_PARAGRAPH_RE = re.compile(r"^\[\d+\]\s+(?![a-zа-яё])")  # not "[12] showed that ..."
+REFERENCES_HEADING_RE = re.compile(
+    r"^(?:\d+\.?\s+)?(?:references|bibliography|works cited|литература|список (?:использованной )?литературы"
+    r"|список источников|(?:пайдаланылған )?әдебиеттер(?: тізімі)?)\b[\s:.]*",
+    re.IGNORECASE,
+)
+YEAR_RE = re.compile(r"\b(?:19|20)\d{2}[a-z]?\b")
+VENUE_RE = re.compile(
+    r"arxiv|preprint|proceedings|conference|journal|transactions|association for|advances in|\bpp\.|https?:|\bdoi\b"
+    r"|издательство|вестник|журнал|изд\.",
+    re.IGNORECASE,
+)
+INITIAL_RE = re.compile(r"\b[A-ZА-ЯЁ]\.(?=[\s,])")
+ENTRY_START_RE = re.compile(rf"^[\[\d]|\s//\s|{INITIAL_RE.pattern}")  # "Title // Encyclopedia" is the Russian style
+HYPHEN_PAIR_RE = re.compile(r"(?=(?<![^\W\d_])([^\W\d_]+)-([^\W\d_]+))")
+LINE_BREAK_HYPHEN_RE = re.compile(r"([^\W\d_]+)-\n([^\W\d_]+)")
+BLOCK_TAGS = (
+    "address article aside blockquote dd div dl dt figcaption figure h1 h2 h3 h4 h5 h6 li main ol p pre section "
+    "table td th title tr ul"
+).split()
+# Alone, or followed by numbers of sections and pages: "Contents of volcanic gas vary" is a sentence.
+CONTENTS_PARAGRAPH_RE = re.compile(r"^contents\b[\s:.]*(?:$|\d|[^.!?]*\d$|.*(?:\.\s?){4})", re.IGNORECASE)
 
 # ── Text extractors ──────────────────────────────────────
 
@@ -80,12 +105,19 @@ def extract_text_docx(filepath: str) -> str:
 
 
 def extract_text_html(filepath: str) -> str:
-    from bs4 import BeautifulSoup
+    from bs4 import BeautifulSoup, NavigableString
     with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
         soup = BeautifulSoup(f.read(), "lxml")
     for tag in soup(["script", "style", "nav", "footer", "header"]):
         tag.decompose()
-    return soup.get_text(separator="\n\n", strip=True)
+    # Only block elements end a paragraph; a link or bold text sits inside a sentence.
+    for node in soup.find_all(string=True):
+        if type(node) is NavigableString:  # comments and the doctype are its subclasses
+            node.replace_with(re.sub(r"\s+", " ", node))
+    for tag in soup.find_all([*BLOCK_TAGS, "br"]):
+        tag.insert_before("\n\n")
+        tag.insert_after("\n\n")
+    return soup.get_text().strip()
 
 
 def extract_text_plain(filepath: str) -> str:
@@ -107,7 +139,7 @@ def _clean_extracted_text(text: str) -> str:
     if "\x00" in text:
         text = text.replace("\x00", " ")
     text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x0c", "\n\n")
-    text = text.translate(LIGATURE_REPLACEMENTS)
+    text = unicodedata.normalize("NFC", text).translate(LIGATURE_REPLACEMENTS)
     text = CID_MARKER_RE.sub(" ", text)
     text = INLINE_ARXIV_ID_RE.sub(" ", text)
     cleaned_lines: list[str] = []
@@ -129,12 +161,60 @@ def _clean_extracted_text(text: str) -> str:
 
     cleaned = "\n".join(cleaned_lines)
     cleaned = VERTICAL_ARXIV_STAMP_RE.sub(" ", cleaned)
-    cleaned = re.sub(r"([A-Za-z])-\n([A-Za-z])", r"\1\2", cleaned)
+    cleaned = _join_hyphenated_lines(cleaned)
     cleaned = re.sub(r"(?<!\n)\n(?!\n)", " ", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
     return cleaned.strip()
+
+
+def _join_hyphenated_lines(text: str) -> str:
+    """ "demon-\\nstrated" loses the hyphen, "few-\\nshot" keeps it if the text writes "few-shot" elsewhere."""
+    if "-\n" not in text:
+        return text
+    low = text.lower()
+    compounds = Counter(HYPHEN_PAIR_RE.findall(low))
+    words = Counter(re.findall(r"[^\W\d_]+", low))
+
+    def join(match: re.Match) -> str:
+        left, right = match[1].lower(), match[2].lower()
+        return f"{match[1]}{'-' if compounds[left, right] > words[left + right] else ''}{match[2]}"
+
+    return LINE_BREAK_HYPHEN_RE.sub(join, text)
+
+
+def _is_reference_entry(text: str) -> bool:
+    return bool(YEAR_RE.search(text)) and (
+        bool(VENUE_RE.search(text)) or len(INITIAL_RE.findall(text)) >= 2 or (text.count(",") >= 4 and len(text) < 400)
+    )
+
+
+def _opens_references(text: str) -> bool:
+    """The heading, alone or together with the first entries: "References [1] A. Author ..."."""
+    heading = REFERENCES_HEADING_RE.match(text)
+    if not heading:
+        return False
+    rest = text[heading.end() :]
+    return not rest or (bool(ENTRY_START_RE.search(rest[:100])) and _is_reference_entry(rest))
+
+
+def _drop_structural_noise(chunks: list[dict]) -> list[dict]:
+    """Remove contents pages and the bibliography, keep appendices that follow it."""
+    kept: list[dict] = []
+    in_references = False
+    prose = 0  # long paragraphs since the last entry; page numbers and broken lines do not count
+    for chunk in chunks:
+        text = " ".join(chunk["text"].split())
+        if _opens_references(text):
+            in_references, prose = True, 0
+        elif in_references and (REFERENCE_PARAGRAPH_RE.match(text) or _is_reference_entry(text)):
+            prose = 0
+        elif not _is_structural_noise_chunk(text):
+            kept.append(chunk)
+            prose += len(text) > 250
+            in_references = in_references and prose < 3
+    return kept
 
 
 def _is_structural_noise_chunk(text: str) -> bool:
@@ -144,9 +224,7 @@ def _is_structural_noise_chunk(text: str) -> bool:
     low = normalized.lower()
     if CONTENTS_PARAGRAPH_RE.match(low):
         return True
-    if REFERENCE_PARAGRAPH_RE.match(low):
-        return True
-    if len(re.findall(r"\[\d{1,3}\]", normalized)) >= 3:
+    if REFERENCE_PARAGRAPH_RE.match(normalized):
         return True
     if low.count("arxiv preprint") >= 2:
         return True
@@ -233,7 +311,8 @@ def _merge_short_chunks(
 
         should_merge = len(buf["text"]) < min_chars or len(current["text"]) < min_chars
         if should_merge:
-            candidate = f"{buf['text']} {current['text']}".strip()
+            # A line break, not a space: a title must not run into the first sentence.
+            candidate = f"{buf['text']}\n{current['text']}"
             if len(candidate) <= max_size:
                 buf["text"] = candidate
                 buf["char_end"] = current["char_end"]
@@ -314,17 +393,11 @@ def handle_import(session: Session, msg: dict) -> None:
                 DocumentChunk.document_id == doc.id
             ).delete()
 
-            raw_chunks = split_into_chunks(text, max_size=int(chunk_size_param))
             raw_chunks = _merge_short_chunks(
-                raw_chunks,
+                _drop_structural_noise(split_into_chunks(text, max_size=int(chunk_size_param))),
                 max_size=int(chunk_size_param),
                 min_chars=config.chunk_min_chars,
             )
-            raw_chunks = [
-                chunk_data
-                for chunk_data in raw_chunks
-                if not _is_structural_noise_chunk(str(chunk_data.get("text", "")))
-            ]
 
             for ci, chunk_data in enumerate(raw_chunks):
                 chunk = DocumentChunk(
