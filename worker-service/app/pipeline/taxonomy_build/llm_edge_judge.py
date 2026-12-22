@@ -595,13 +595,13 @@ def apply_llm_to_candidates(
     for idx, item in enumerate(selected, start=1):
         if apply_llm_judgment(ctx, item, existing_keys, http_client=http_client) is not None:
             applied += 1
-        if total >= 5 and (idx % 5 == 0 or idx == total):
+        if idx % 5 == 0 or idx == total:
             try:
                 add_job_event(
                     getattr(ctx, "session", None),
                     getattr(ctx, "job_id", None),
-                    "INFO",
-                    f"LLM edge judge progress: {idx}/{total} candidates scored",
+                    "WARN" if idx == total and applied < total else "INFO",  # no verdict, no change of the edge
+                    f"LLM edge judge progress: {idx}/{total} candidates, {applied} verdicts",
                 )
             except Exception:
                 pass

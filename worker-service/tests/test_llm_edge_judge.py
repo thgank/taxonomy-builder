@@ -236,6 +236,15 @@ def test_apply_llm_to_candidates_propagates_high_confidence_reject(monkeypatch):
     assert duplicate["edge"]["evidence"]["llm"]["propagated"] is True
 
 
+def test_unavailable_model_is_reported(monkeypatch):
+    events = []
+    monkeypatch.setattr(llm_edge_judge, "judge_edge", lambda payload, http_client=None: None)
+    monkeypatch.setattr(llm_edge_judge, "add_job_event", lambda session, job_id, level, message: events.append((level, message)))
+
+    assert llm_edge_judge.apply_llm_to_candidates(_ctx(), [_item()]) == 0
+    assert events == [("WARN", "LLM edge judge progress: 1/1 candidates, 0 verdicts")]
+
+
 def test_propagate_llm_verdicts_prefers_accept_over_soft_reject_when_confidence_is_close():
     ctx = _ctx()
     accept_item = _item(parent="energy", child="battery storage", score=0.8)
