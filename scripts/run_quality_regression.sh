@@ -8,6 +8,7 @@ POLL_MAX_ATTEMPTS="${POLL_MAX_ATTEMPTS:-240}"
 BASELINE_TAXONOMY_ID="${BASELINE_TAXONOMY_ID:-}"
 SAVE_REPORT="${SAVE_REPORT:-false}"
 REPORT_DIR="${REPORT_DIR:-}"
+EXTRA_JOB_PARAMS_JSON="${EXTRA_JOB_PARAMS_JSON:-}"
 
 COLLECTION_NAME="${COLLECTION_NAME:-quality-regression-$(date +%Y%m%d-%H%M%S)}"
 
@@ -32,6 +33,7 @@ Options:
 Env alternatives:
   SAVE_REPORT=true
   REPORT_DIR=reports/quality_runs/my_run
+  EXTRA_JOB_PARAMS_JSON='{"enable_hypernym_ranker":true}'
 EOF
 }
 
@@ -119,6 +121,33 @@ JOB_PAYLOAD='{
   }
 }'
 
+if [ -n "$EXTRA_JOB_PARAMS_JSON" ]; then
+  JOB_PAYLOAD="$(JOB_PAYLOAD="$JOB_PAYLOAD" EXTRA_JOB_PARAMS_JSON="$EXTRA_JOB_PARAMS_JSON" python3 - <<'PY'
+import json
+import os
+import sys
+
+try:
+    payload = json.loads(os.environ["JOB_PAYLOAD"])
+    extra = json.loads(os.environ["EXTRA_JOB_PARAMS_JSON"])
+except json.JSONDecodeError as exc:
+    print(f"Invalid JSON in JOB_PAYLOAD or EXTRA_JOB_PARAMS_JSON: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+
+if not isinstance(extra, dict):
+    print("EXTRA_JOB_PARAMS_JSON must be a JSON object", file=sys.stderr)
+    raise SystemExit(1)
+
+params = payload.setdefault("params", {})
+if not isinstance(params, dict):
+    print("JOB_PAYLOAD params must be a JSON object", file=sys.stderr)
+    raise SystemExit(1)
+params.update(extra)
+print(json.dumps(payload, separators=(",", ":")))
+PY
+)"
+fi
+
 job_resp="$(curl -fsS -X POST "$BASE_URL/api/collections/$COLLECTION_ID/jobs" \
   -H "X-API-Key: $API_KEY" \
   -H "Content-Type: application/json" \
@@ -174,8 +203,13 @@ cur = {
     "coverage_candidate_set": structural.get("coverage_candidate_set"),
     "avg_edge_score": edge_conf.get("avg_score"),
     "largest_component_ratio": (connectivity.get("all_concepts") or {}).get("largest_component_ratio"),
+    "connected_largest_component_ratio": (connectivity.get("all_concepts") or {}).get("connected_largest_component_ratio"),
+    "connected_concept_count": (connectivity.get("all_concepts") or {}).get("connected_concept_count"),
+    "disconnected_concept_count": (connectivity.get("all_concepts") or {}).get("disconnected_concept_count"),
     "hubness": (connectivity.get("all_concepts") or {}).get("hubness"),
     "component_count": structural.get("component_count"),
+    "nontrivial_component_count": structural.get("nontrivial_component_count"),
+    "isolated_components_count": structural.get("isolated_components_count"),
     "fragmentation_index": structural.get("fragmentation_index"),
     "low_score_edges": risk.get("low_score_edge_count"),
     "low_score_edge_ratio": risk.get("low_score_edge_ratio"),
@@ -216,6 +250,7 @@ def m(path: Path):
         "edge_count": d.get("edgeCount") or 0.0,
         "avg_edge_score": edge_conf.get("avg_score") or 0.0,
         "largest_component_ratio": ((qm.get("graph_connectivity") or {}).get("all_concepts") or {}).get("largest_component_ratio") or 0.0,
+        "connected_largest_component_ratio": ((qm.get("graph_connectivity") or {}).get("all_concepts") or {}).get("connected_largest_component_ratio") or 0.0,
         "fragmentation_index": (qm.get("risk") or {}).get("fragmentation_index") or 0.0,
         "low_score_edge_ratio": (qm.get("risk") or {}).get("low_score_edge_ratio") or 0.0,
         "manual_disagreement_rate": (qm.get("manual_review") or {}).get("manual_disagreement_rate") or 0.0,
@@ -232,6 +267,7 @@ for k in (
     "edge_count",
     "avg_edge_score",
     "largest_component_ratio",
+    "connected_largest_component_ratio",
     "fragmentation_index",
     "low_score_edge_ratio",
     "manual_disagreement_rate",
@@ -282,7 +318,12 @@ summary = {
     "coverage": structural.get("coverage"),
     "coverage_candidate_set": structural.get("coverage_candidate_set"),
     "largest_component_ratio": (connectivity.get("all_concepts") or {}).get("largest_component_ratio"),
+    "connected_largest_component_ratio": (connectivity.get("all_concepts") or {}).get("connected_largest_component_ratio"),
+    "connected_concept_count": (connectivity.get("all_concepts") or {}).get("connected_concept_count"),
+    "disconnected_concept_count": (connectivity.get("all_concepts") or {}).get("disconnected_concept_count"),
     "component_count": risk.get("component_count"),
+    "nontrivial_component_count": risk.get("nontrivial_component_count"),
+    "isolated_components_count": risk.get("isolated_components_count"),
     "fragmentation_index": risk.get("fragmentation_index"),
     "low_score_edge_ratio": risk.get("low_score_edge_ratio"),
     "low_score_edge_count": risk.get("low_score_edge_count"),

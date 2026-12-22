@@ -23,6 +23,12 @@ DEFAULT_FEATURES = [
     "df_gap",
     "token_len_gap",
     "projected_parent_outdegree",
+    "llm_score",
+    "llm_confidence",
+    "llm_decision_accept",
+    "llm_decision_reject",
+    "llm_decision_reverse",
+    "llm_relation_is_a",
 ]
 
 
