@@ -216,6 +216,20 @@ def test_worker_reads_what_the_script_writes(synsets, senses):
     assert [lexicon.name(s) for s in lexicon.single] == ["Rex"]
 
 
+def test_place_with_a_proper_name_is_a_single_thing():
+    places = """\
+00000001 15 n 01 country 0 002 ~ 00000002 n 0000 ~ 00000003 n 0000 | a territory
+00000002 15 n 02 Montenegro 0 Crna_Gora 0 001 @ 00000001 n 0000 | a country in Southeastern Europe
+00000003 15 n 01 Balkan_country 0 001 @ 00000001 n 0000 | a country on the Balkan Peninsula
+00000004 18 n 01 Greek 0 000 | a person from Greece
+"""
+    usual = {"en": {}, "ru": {}, "kk": {}}
+
+    lexicon = Lexicon(build_lexicon.rows(build_lexicon.read_synsets(places.splitlines()), {}, {}, [{}, {}], usual))
+
+    assert [lexicon.name(sense) for sense in lexicon.single] == ["Montenegro"]
+
+
 def test_whole_build(tmp_path, monkeypatch):
     entry = '{{"word": "{}", "pos": "noun", "senses": [{{"glosses": ["{}"]}}]}}\n'
     tables = {"CLASS_NAMES": "5|animal|животное|жануар\n", "CORRECTIONS": "", "USUAL_SENSES": "ru|пёс|dog%1:05:00::=10\n"}

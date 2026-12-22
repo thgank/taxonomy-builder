@@ -108,8 +108,9 @@ def test_russian_head_is_the_first_noun(monkeypatch):
     sentences = {
         "обработка языка": "обработка/N:Nom языка/N:Gen=язык",
         "нервная система": "нервная/A:Nom система/N:Nom",
+        "Древний Рим": "Древний/A:Nom Рим/P:Nom",
     }
-    concepts = [_concept(label, lang="ru") for label in ("обработка", "язык", "система", *sentences)]
+    concepts = [_concept(label, lang="ru") for label in ("обработка", "язык", "система", "Рим", *sentences)]
     assert _heads(concepts) == {}  # no model, no guess
 
     monkeypatch.setattr(text_relations, "load_spacy", lambda lang: object())
@@ -118,3 +119,4 @@ def test_russian_head_is_the_first_noun(monkeypatch):
     )
 
     assert _heads(concepts) == {"обработка языка": ["обработка"], "нервная система": ["система"]}
+    assert shorter_names(concepts)["Древний Рим"] == ["Рим"]  # no class, but the lexicon knows what it is

@@ -95,9 +95,9 @@ has 75% and 71%. Between them: names of the categories, a review of the class hi
 abbreviations, Kazakh endings, and English words in small letters are no longer people or places.
 
 **After the third round** 14 corrections were added (sound was a "property", voltage a "phenomenon"), single things
-stopped being classes ("Asia > Western Asia"), and Kazakh forms of Russian loanwords are found. They answer errors that
-the round had shown, so the table does not include them. On the 11 collections used for development the share of right
-edges stayed the same.
+stopped being classes ("Asia > Western Asia"), Kazakh forms of Russian loanwords are found, and Russian names such as
+«Древний Рим» are places instead of being left out. They answer errors that the round had shown, so the table does not
+include them. On the 11 collections used for development the share of right edges stayed the same.
 
 **What is still wrong.** In the third round 142 of 766 edges are debatable, mostly because the class is true but too
 general or slightly off, and 49 are wrong. Most of those come from the wrong sense of a word ("winding" as an action,

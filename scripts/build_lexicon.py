@@ -45,6 +45,7 @@ SOURCES = {
     "kaikki.org-dictionary-%D0%9A%D0%B0%D0%B7%D0%B0%D1%85%D1%81%D0%BA%D0%B8%D0%B9.jsonl",
 }
 GENERAL = 3  # the lexicographer file of the classes above all categories
+PLACE = 15  # and that of the places
 TABLE_VOTES = 3.0  # a row of the multilingual tables was matched to its sense, a translation was not
 MAX_SENSES = 12
 LEAST_SHARE = 0.15  # of the votes that the best sense of a word has
@@ -366,7 +367,9 @@ def rows(
             for lang, found in zip(("ru", "kk"), names)
         ]
         parents = ",".join(str(number[p]) for p in synset["hypernyms"])
-        size = "" if synset["single"] else str(below[offset])
+        named = synset["file"] == PLACE and all(w[0].isupper() for lemma in synset["lemmas"] for w in lemma.split())
+        single = synset["single"] or (named and not below[offset])  # Montenegro and ancient Greece are not marked
+        size = "" if single else str(below[offset])
         yield "\t".join([str(synset["file"]), parents, size, "|".join(lemmas), synset["gloss"], *other])
 
 

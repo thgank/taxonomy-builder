@@ -121,7 +121,8 @@ def _russian_names(labels: list[str]) -> dict[str, list[str]]:
     for label, tokens in zip(labels, parse(labels, nlp)):
         phrases = noun_phrases(tokens, "ru")
         if phrases and phrases[0].start == 0:
-            names[label] = [name.text for name in phrases[0].names if name.text != label]
+            shorter = [name.text for name in phrases[0].names if name.text != label]
+            names[label] = shorter or label.split()[1:][-1:]  # "Древний Рим" is one name, but its head tells that it is a place
     return names
 
 
