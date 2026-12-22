@@ -1,0 +1,32 @@
+run_id: arxiv-pdf-10cat-200
+output_dir: reports/research_runs/arxiv-pdf-10cat-200
+dataset:
+  name: arxiv_pdf
+  corpus_dir: data/research/arxiv_pdf_10x200
+  categories:
+    - cs.CL
+    - cs.LG
+    - cs.AI
+    - cs.CV
+    - cs.IR
+    - stat.ML
+    - cs.RO
+    - cs.NE
+    - cs.HC
+    - cs.CR
+  max_pages: 8
+methods:
+  enabled:
+    - lda
+    - bertopic
+    - agglomerative
+    - service
+  num_topics: 10
+  max_features: 12000
+  embedding_backend: tfidf_svd
+  embedding_dim: 128
+  service_enabled: false
+plots:
+  enabled: true
+  projection: pca
+  max_points: 3000

@@ -1,0 +1,27 @@
+run_id: twenty-newsgroups-smoke
+output_dir: reports/research_runs/twenty-newsgroups-smoke
+dataset:
+  name: twenty_newsgroups
+  categories:
+    - comp.graphics
+    - rec.sport.baseball
+    - sci.space
+    - talk.politics.misc
+    - soc.religion.christian
+  docs_per_category: 100
+  random_state: 42
+methods:
+  enabled:
+    - lda
+    - agglomerative
+    - service
+  num_topics: 5
+  max_features: 5000
+  embedding_backend: tfidf_svd
+  embedding_dim: 64
+  service_enabled: false
+plots:
+  enabled: true
+  projection: pca
+  max_points: 2000
+
