@@ -19,3 +19,6 @@ python3 -m research.run_experiment --config research/configs/twenty_newsgroups.y
 
 Set `methods.service_enabled: true` in the config when the API and worker are running and the service method should be executed.
 
+The service has changed since the first experiments: results from before 22 December 2026, and the parameters
+used for them, are reproduced from commit `6cbc1b9`.
+

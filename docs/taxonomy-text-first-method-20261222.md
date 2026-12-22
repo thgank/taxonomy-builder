@@ -2,6 +2,9 @@
 
 Date: 2026-12-22
 
+> The build stage has changed since: see `taxonomy-lexical-tree-20261222.md`. Steps 1 to 4 of section 2 still find the
+> terms and the relations that the texts state. The stages of section 5 are deleted. The numbers belong to commit `61905ab`.
+
 This note records why the terms and build stages were rewritten, what the new method does and what was
 measured. The earlier design notes in this folder describe the previous method and stay as history. To
 reproduce results obtained before this date, use commit `6cbc1b9`.

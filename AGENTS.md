@@ -11,7 +11,7 @@ Taxonomy Builder is a multi-service taxonomy construction system:
 - `web-app`: Next.js 16 / React 19 frontend. Uses App Router, server actions, generated OpenAPI types, and a feature-sliced-ish structure: `app`, `entities`, `features`, `shared`, `widgets`.
 - `qa`: k6 and Postman checks for API behavior and load/performance scenarios.
 - `infra`: RabbitMQ topology and Grafana/InfluxDB provisioning for performance dashboards.
-- `scripts`: operational/regression utilities for quality runs, k6 execution, threshold recomputation, and edge-ranker training.
+- `scripts`: operational/regression utilities for quality runs, k6 execution, and building the lexicon of noun senses.
 - `docs`: technical notes and future implementation tasks. Treat untracked docs as user-authored unless the current task explicitly asks to edit them.
 
 ## Non-Negotiable Testing Rule
@@ -106,7 +106,8 @@ The Maven build has a JaCoCo line coverage gate of `0.90`. Add targeted tests fi
   - term cleaning/methods/scoring/occurrences/spaCy helpers: `worker-service/app/pipeline/term_extraction_*`
   - taxonomy build orchestration: `worker-service/app/pipeline/taxonomy_builder.py`
   - taxonomy build internals: `worker-service/app/pipeline/taxonomy_build`
-  - quality/evaluation/text/embedding/linking: `worker-service/app/pipeline/taxonomy_*.py`, `worker-service/app/pipeline/evaluation.py`
+  - noun senses and the choice between them: `worker-service/app/pipeline/lexicon.py`, `worker-service/app/pipeline/word_senses.py`, data in `worker-service/app/resources`
+  - graph quality/text encoder/evaluation: `worker-service/app/pipeline/taxonomy_quality.py`, `worker-service/app/pipeline/embedding_client.py`, `worker-service/app/pipeline/evaluation.py`
 
 ### Implementation Rules
 
@@ -199,8 +200,7 @@ OPENAPI_SCHEMA_PATH=/tmp/taxonomy-api-docs.json npm run generate:api-types
 
 - Use Bash with `set -euo pipefail` for shell scripts, matching existing scripts.
 - Keep environment override names documented in each script's usage block.
-- Do not commit generated model files. `scripts/train_edge_ranker.py` writes to `data/models/edge_ranker.joblib` by default, which must remain local/generated.
-- `scripts/recompute_threshold_profiles.sh` requires `DATABASE_URL`; keep SQL changes compatible with the active Flyway schema.
+- `worker-service/app/resources/lexicon.tsv.gz` is generated: change `scripts/lexicon_corrections.tsv`, `scripts/lexicon_class_names.tsv` or `scripts/lexicon_usual_senses.tsv` and run `scripts/build_lexicon.py`. Its sources go to `data/lexicon_sources` and stay local.
 - Prefer small, testable Python functions when script logic grows beyond one-off orchestration.
 
 ## Documentation
