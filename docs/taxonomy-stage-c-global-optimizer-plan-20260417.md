@@ -673,7 +673,7 @@ Evidence:
     - `stage_c_v2`: edges `22`, coverage_candidate `0.2588`, LCR `0.1724`, hubness `3.0`, generic `0.5000`, quality `1.649`
     - `stage_c_v3_ranker`: edges `22`, coverage_candidate `0.2588`, LCR `0.1724`, hubness `6.0`, generic `0.5000`, quality `1.274`
   - ranker run evidence:
-    - parameters included `enable_hypernym_ranker=true` and `hypernym_ranker_model_path=/Users/tslnkk/Desktop/projects/taxonomy/data/models/hypernym_ranker.joblib`
+    - parameters included `enable_hypernym_ranker=true` and `hypernym_ranker_model_path=data/models/hypernym_ranker.joblib`
     - build event confirmed `ranker=true`
     - Stage C still fell back: `Stage C global optimizer: pool=34, selected=22, lcr=0.1724, coverage=0.2759, fallback=true`
     - ranker reduced candidate pool from `40` to `34` and did not improve coverage/LCR

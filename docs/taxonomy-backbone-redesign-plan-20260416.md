@@ -861,7 +861,7 @@ Phase B.1 live regression update, 2026-04-17:
   - report: `reports/quality_runs/qwen-llm-corpus20-phase-b-hypernym-ranker-v3-enabled-20260417`
   - params included:
     - `enable_hypernym_ranker=true`
-    - `hypernym_ranker_model_path=/Users/tslnkk/Desktop/projects/taxonomy/data/models/hypernym_ranker.joblib`
+    - `hypernym_ranker_model_path=data/models/hypernym_ranker.joblib`
     - `hypernym_ranker_min_score=0.6`
     - `hypernym_ranker_top_k=4`
     - `hypernym_ranker_require_family_compatibility=true`

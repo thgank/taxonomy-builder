@@ -484,7 +484,7 @@ Before running local real-corpus tests, make sure API and worker share the same 
 Recommended local fix:
 
 ```bash
-export STORAGE_PATH=/Users/tslnkk/Desktop/projects/taxonomy/data/uploads
+export STORAGE_PATH=$PWD/data/uploads
 ```
 
 Use that for both API and worker local processes, or run both through Docker with the shared `uploads` volume.
