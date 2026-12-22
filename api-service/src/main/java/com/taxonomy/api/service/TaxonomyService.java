@@ -66,12 +66,12 @@ public class TaxonomyService {
     /* ── Tree ────────────────────────────────────────────── */
 
     public TaxonomyTreeResponse getTree(UUID taxId) {
-        var version = getVersionEntity(taxId);
+        getVersionEntity(taxId);
         List<UUID> rootIds = edgeRepo.findRootConceptIds(taxId);
 
         // If no edges, collect all concepts as standalone roots
         if (rootIds.isEmpty()) {
-            List<Concept> concepts = conceptRepo.findByCollectionId(version.getCollection().getId());
+            List<Concept> concepts = conceptRepo.findByVersion(taxId);
             List<TaxonomyTreeResponse.TreeNode> roots = concepts.stream()
                     .map(c -> new TaxonomyTreeResponse.TreeNode(
                             c.getId(), c.getCanonical(), c.getScore(), List.of()))
@@ -372,8 +372,8 @@ public class TaxonomyService {
     /* ── Concepts search & detail ────────────────────────── */
 
     public Page<ConceptResponse> searchConcepts(UUID taxId, String query, Pageable pageable) {
-        var version = getVersionEntity(taxId);
-        return conceptRepo.searchByCanonical(version.getCollection().getId(), query, pageable)
+        getVersionEntity(taxId);
+        return conceptRepo.searchByVersion(taxId, query, pageable)
                 .map(this::toConceptResponse);
     }
 
@@ -436,8 +436,7 @@ public class TaxonomyService {
             conceptIds.add(e.getChildConcept().getId());
         }
         if (includeOrphans) {
-            conceptRepo.findByCollectionId(version.getCollection().getId())
-                    .forEach(c -> conceptIds.add(c.getId()));
+            conceptRepo.findByVersion(taxId).forEach(c -> conceptIds.add(c.getId()));
         }
 
         List<TaxonomyExportResponse.ExportNode> nodes = conceptIds.stream()
@@ -488,7 +487,7 @@ public class TaxonomyService {
 
     private TaxonomyVersionResponse toVersionResponse(TaxonomyVersion v) {
         long edgeCount = edgeRepo.countByTaxonomyVersionId(v.getId());
-        long conceptCount = conceptRepo.countByCollectionId(v.getCollection().getId());
+        long conceptCount = conceptRepo.countByVersion(v.getId());
         return new TaxonomyVersionResponse(
                 v.getId(), v.getCollection().getId(),
                 v.getAlgorithm(), v.getParameters(),

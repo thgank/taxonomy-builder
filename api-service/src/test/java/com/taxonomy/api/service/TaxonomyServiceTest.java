@@ -85,7 +85,7 @@ class TaxonomyServiceTest {
 
         when(taxVersionRepo.findByCollectionIdOrderByCreatedAtDesc(collection.getId())).thenReturn(List.of(version));
         when(edgeRepo.countByTaxonomyVersionId(version.getId())).thenReturn(5L);
-        when(conceptRepo.countByCollectionId(collection.getId())).thenReturn(8L);
+        when(conceptRepo.countByVersion(version.getId())).thenReturn(8L);
 
         var response = taxonomyService.findVersionsByCollection(collection.getId());
 
@@ -107,7 +107,7 @@ class TaxonomyServiceTest {
 
         when(taxVersionRepo.findById(version.getId())).thenReturn(Optional.of(version));
         when(edgeRepo.findRootConceptIds(version.getId())).thenReturn(List.of());
-        when(conceptRepo.findByCollectionId(collection.getId())).thenReturn(List.of(bank, insurance));
+        when(conceptRepo.findByVersion(version.getId())).thenReturn(List.of(bank, insurance));
 
         var tree = taxonomyService.getTree(version.getId());
 
@@ -299,7 +299,7 @@ class TaxonomyServiceTest {
         when(edgeLabelRepo.findByTaxonomyVersionId(version.getId(), PageRequest.of(0, 10))).thenReturn(
                 new PageImpl<>(List.of(labelRow), PageRequest.of(0, 10), 1)
         );
-        when(conceptRepo.searchByCanonical(collection.getId(), "bank", PageRequest.of(0, 10))).thenReturn(
+        when(conceptRepo.searchByVersion(version.getId(), "bank", PageRequest.of(0, 10))).thenReturn(
                 new PageImpl<>(List.of(concept), PageRequest.of(0, 10), 1)
         );
 
@@ -454,7 +454,7 @@ class TaxonomyServiceTest {
 
         when(taxVersionRepo.findById(version.getId())).thenReturn(Optional.of(version));
         when(edgeRepo.findByTaxonomyVersionId(version.getId())).thenReturn(List.of(edge));
-        when(conceptRepo.findByCollectionId(collection.getId())).thenReturn(List.of(parent, child, orphan));
+        when(conceptRepo.findByVersion(version.getId())).thenReturn(List.of(parent, child, orphan));
         when(conceptRepo.findById(parent.getId())).thenReturn(Optional.of(parent));
         when(conceptRepo.findById(child.getId())).thenReturn(Optional.of(child));
         when(conceptRepo.findById(orphan.getId())).thenReturn(Optional.of(orphan));
