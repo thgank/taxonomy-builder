@@ -84,19 +84,23 @@ services:
       LOG_LEVEL: INFO
       SPACY_MODEL_EN: en_core_web_sm
       SPACY_MODEL_RU: ru_core_news_sm
-      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-paraphrase-multilingual-MiniLM-L12-v2}
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-intfloat/multilingual-e5-small}
       LLM_EDGE_JUDGE_ENABLED: ${LLM_EDGE_JUDGE_ENABLED:-false}
       LLM_BASE_URL: ${WORKER_LLM_BASE_URL:-${LLM_BASE_URL:-http://host.docker.internal:8000/v1}}
       LLM_API_KEY: ${LLM_API_KEY:-local-dev-key}
       LLM_MODEL: ${LLM_MODEL:-Qwen3.5-4B}
+      LLM_MAX_CANDIDATES_PER_JOB: ${LLM_MAX_CANDIDATES_PER_JOB:-24}
+      LLM_REJECT_CONFIDENCE: ${LLM_REJECT_CONFIDENCE:-0.75}
     volumes:
       - uploads:/data/uploads
+      - models:/data/models
     networks:
       - taxonomy-net
 
 volumes:
   pgdata:
   uploads:
+  models:
 
 networks:
   taxonomy-net:
