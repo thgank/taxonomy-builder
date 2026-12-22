@@ -18,41 +18,36 @@ def test_percentile_and_edge_method_cover_multiple_shapes():
         edge_method(
             {
                 "evidence": [
-                    {"method": "hearst_trigger_fallback"},
-                    {"method": "domain_head_parent"},
+                    {"method": "embedding_clustering"},
+                    {"method": "hearst"},
                 ]
             }
         )
-        == "domain_head_parent"
+        == "hearst"
     )
     assert edge_method({"evidence": []}) == "unknown"
 
 
 def test_adaptive_method_thresholds_uses_percentile_for_large_groups():
     pairs = [
-        {"score": 0.91, "evidence": {"method": "hearst"}},
-        {"score": 0.82, "evidence": {"method": "hearst"}},
-        {"score": 0.79, "evidence": {"method": "hearst"}},
-        {"score": 0.75, "evidence": {"method": "hearst"}},
+        {"score": 0.91, "evidence": {"method": "embedding_clustering"}},
+        {"score": 0.82, "evidence": {"method": "embedding_clustering"}},
+        {"score": 0.76, "evidence": {"method": "embedding_clustering"}},
+        {"score": 0.72, "evidence": {"method": "embedding_clustering"}},
         {"score": 0.5, "evidence": {"method": "component_bridge"}},
     ]
 
     thresholds = adaptive_method_thresholds(pairs, base_min_score=0.8, percentile_value=50)
 
-    assert thresholds["hearst"] >= 0.75
+    assert thresholds["embedding_clustering"] == 0.79
     assert thresholds["component_bridge"] == 0.56
 
 
-def test_adaptive_method_thresholds_caps_lexical_specialization_floor():
-    pairs = [
-        {"score": 0.64, "evidence": {"method": "lexical_specialization"}},
-        {"score": 0.65, "evidence": {"method": "lexical_specialization"}},
-        {"score": 0.66, "evidence": {"method": "lexical_specialization"}},
-    ]
+def test_relations_stated_in_the_text_share_one_threshold():
+    # Their score is a probability, so four strong pairs must not raise the bar for the fifth.
+    pairs = [{"score": score, "evidence": {"method": "hearst"}} for score in (0.99, 0.98, 0.97, 0.96, 0.8)]
 
-    thresholds = adaptive_method_thresholds(pairs, base_min_score=0.8, percentile_value=50)
-
-    assert thresholds["lexical_specialization"] == 0.62
+    assert adaptive_method_thresholds(pairs, base_min_score=0.64, percentile_value=50) == {"hearst": 0.64}
 
 
 def test_edge_min_score_threshold_from_profile_and_blend_scores_work_together():
@@ -68,10 +63,6 @@ def test_edge_min_score_threshold_from_profile_and_blend_scores_work_together():
     assert threshold_from_profile(profile, "component_bridge", "ru", 0.55) == 0.61
     assert edge_min_score(hearst_edge, 0.55, {"hearst": 0.72}) == 0.72
     assert edge_min_score(bridge_edge, 0.65, {}) == 0.56
-    assert edge_min_score({"evidence": {"method": "lexical_specialization"}}, 0.8, {"lexical_specialization": 0.9}) == 0.62
-    assert edge_min_score({"evidence": {"method": "domain_head_parent"}}, 0.8, {"domain_head_parent": 0.9}) == 0.62
-    assert edge_min_score({"evidence": {"method": "family_backbone"}}, 0.8, {"family_backbone": 0.9}) == 0.64
-    assert edge_min_score({"evidence": {"method": "backbone_root"}}, 0.8, {"backbone_root": 0.9}) == 0.66
     assert round(blend_scores(0.6, ranker_score=0.8, evidence_score=0.9), 3) == 0.722
 
 

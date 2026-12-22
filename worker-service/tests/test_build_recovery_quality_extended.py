@@ -32,7 +32,6 @@ def _ctx(**settings_overrides):
         evidence_top_k=2,
         llm_edge_judge_enabled=False,
         max_children_per_parent=3,
-        hubness_protected_max_per_parent=1,
         quality_thresholds={"max_hubness": 2},
     )
     for key, value in settings_overrides.items():
@@ -74,7 +73,6 @@ def _ctx(**settings_overrides):
             "battery storage": 0.7,
             "grid support": 0.6,
         },
-        chunks=[],
         threshold_profile={},
         evidence_index={},
         dominant_lang="en",
@@ -113,13 +111,12 @@ def test_helper_functions_compute_targets_and_similarity(monkeypatch):
         lambda _pairs, _labels: [{"energy systems", "battery storage"}, {"battery energy systems"}, {"grid support"}],
     )
 
-    effective, info = build_recovery_quality._effective_target_lcr(ctx, state, post_hub_lcr=0.5)
+    effective, info = build_recovery_quality._effective_target_lcr(ctx, state, current_lcr=0.5)
 
     assert effective == 0.9
     assert info["severe_fragmentation"] is True
     assert build_recovery_quality._target_component_count(ctx, component_count=6) == 1
     assert build_recovery_quality._lexical_similarity("battery energy systems", "energy systems") > 0.3
-    assert build_recovery_quality._max_parent_outdegree(state.unique_pairs) == 1
 
 
 def test_run_root_consolidation_adds_parent_link_and_logs(monkeypatch):
@@ -192,7 +189,7 @@ def test_run_connectivity_repair_generates_candidates_repairs_and_logs(monkeypat
     monkeypatch.setattr(
         build_recovery_quality,
         "_effective_target_lcr",
-        lambda _ctx, _state, _post_hub_lcr: (
+        lambda _ctx, _state, _current_lcr: (
             0.9,
             {
                 "adaptive_enabled": True,
@@ -241,15 +238,11 @@ def test_run_connectivity_repair_generates_candidates_repairs_and_logs(monkeypat
     )
     monkeypatch.setattr(build_recovery_quality, "dedupe_pairs", lambda pairs: pairs)
     monkeypatch.setattr(build_recovery_quality, "collapse_bidirectional_pairs", lambda pairs, _freq: pairs)
-    monkeypatch.setattr(build_recovery_quality, "largest_component_ratio_from_pairs", lambda _pairs, _labels: 0.95)
+    ratios = iter([0.4, 0.95])
+    monkeypatch.setattr(build_recovery_quality, "largest_component_ratio_from_pairs", lambda _pairs, _labels: next(ratios))
     monkeypatch.setattr(build_recovery_quality, "add_job_event", lambda _session, _job_id, _level, message: events.append(message))
 
-    build_recovery_quality._run_connectivity_repair(
-        ctx,
-        state,
-        pre_prune_pairs=list(state.unique_pairs),
-        post_hub_lcr=0.4,
-    )
+    build_recovery_quality._run_connectivity_repair(ctx, state)
 
     assert len(state.connectivity_candidate_pool) == 2
     assert any(edge["hyponym"] == "grid support" for edge in state.unique_pairs)
@@ -284,3 +277,44 @@ def test_run_coverage_recovery_uses_second_pass_and_logs(monkeypatch):
 
     assert len(state.unique_pairs) == 3
     assert any("Coverage recovery added 2/2 edges" in message for message in events)
+
+
+def test_stages_that_are_switched_off_leave_the_graph_alone():
+    ctx = _ctx(
+        connectivity_repair_enabled=False,
+        root_consolidation_enabled=False,
+        orientation_sanity_enabled=False,
+        coverage_recovery_enabled=False,
+    )
+    # A class may have as many members as the texts name: nothing is trimmed or moved to another parent.
+    pairs = [{"hypernym": "energy systems", "hyponym": f"system {i}", "score": 0.7, "evidence": []} for i in range(12)]
+    state = _state(pairs)
+
+    build_recovery_quality.run_postprocess_and_recovery(ctx, state)
+
+    assert state.unique_pairs == pairs
+
+
+def test_quality_gate_reports_violations(monkeypatch):
+    events = []
+    monkeypatch.setattr(build_recovery_quality, "add_job_event", lambda _session, _job_id, _level, message: events.append(message))
+    thresholds = {
+        "min_edge_density": 0,
+        "min_largest_component_ratio": 0,
+        "max_hubness": 1,
+        "max_lexical_noise_rate": 1,
+    }
+    ctx = _ctx(quality_thresholds=thresholds)
+    state = _state(
+        [
+            {"hypernym": "energy systems", "hyponym": "battery storage", "score": 0.8},
+            {"hypernym": "energy systems", "hyponym": "grid support", "score": 0.8},
+            {"hypernym": "energy systems", "hyponym": "battery energy systems", "score": 0.8},
+            {"hypernym": "battery storage", "hyponym": "storage cell", "score": 0.8},
+        ]
+    )
+
+    violations = build_recovery_quality.check_quality_gate(ctx, state)
+
+    assert len(violations) == 1 and "hubness" in violations[0]
+    assert "hubness=1.500" in events[0]

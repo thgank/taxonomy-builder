@@ -26,7 +26,6 @@ from app.pipeline.taxonomy_build.assembly_constraints import allow_low_trust_rep
 from app.pipeline.taxonomy_build.hypernym_scorer import score_hypernym_candidate
 from app.pipeline.taxonomy_build.graph_metrics import edge_key
 from app.pipeline.taxonomy_build.llm_edge_judge import apply_llm_to_candidates, should_force_accept
-from app.pipeline.taxonomy_build.pair_ops import compute_pair_cooccurrence
 from app.pipeline.taxonomy_linking import bridge_components, safe_link_orphans
 from app.pipeline.taxonomy_quality import compute_graph_quality
 
@@ -56,7 +55,6 @@ def _accept_new_edges(
     existing_keys = {edge_key(e) for e in current_pairs}
     deferred_keys = {edge_key(e) for e in state.connectivity_candidate_pool}
     parent_degree: dict[str, int] = Counter(e["hypernym"] for e in current_pairs)
-    cooc_support = compute_pair_cooccurrence(ctx.chunks, ctx.concept_labels)
     scored_candidates: list[dict] = []
     low_trust_methods = {
         str(method).strip().lower()
@@ -66,7 +64,7 @@ def _accept_new_edges(
         key = edge_key(e)
         if key in existing_keys:
             continue
-        features = extract_edge_features(ctx, e, cooc_support, parent_degree)
+        features = extract_edge_features(ctx, e, parent_degree)
         min_score = edge_min_score(e, state.min_edge_accept_score, state.method_thresholds)
         if ctx.settings.adaptive_thresholds_enabled:
             min_score = threshold_from_profile(
@@ -186,7 +184,7 @@ def _accept_new_edges(
         evidence_score = item["evidence_score"]
         if item.get("llm_reversed"):
             llm_features = {k: v for k, v in features.items() if str(k).startswith("llm_")}
-            features = extract_edge_features(ctx, e, cooc_support, parent_degree)
+            features = extract_edge_features(ctx, e, parent_degree)
             features.update(llm_features)
             item["features"] = features
             min_score = edge_min_score(e, state.min_edge_accept_score, state.method_thresholds)

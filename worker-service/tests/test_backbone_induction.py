@@ -5,7 +5,7 @@ from app.pipeline.taxonomy_build.concept_families import infer_concept_families
 from app.pipeline.taxonomy_build.concept_normalization import build_concept_metadata
 
 
-def test_induce_backbone_returns_roots_and_root_edges():
+def test_induce_backbone_returns_roots_and_families():
     concepts = [
         SimpleNamespace(canonical="model"),
         SimpleNamespace(canonical="language model"),
@@ -22,4 +22,3 @@ def test_induce_backbone_returns_roots_and_root_edges():
 
     assert "model" in backbone.roots
     assert backbone.primary_family_by_concept["palm model"] == "model"
-    assert any(edge["hypernym"] == "model" and edge["hyponym"] == "language model" for edge in backbone.root_edges)

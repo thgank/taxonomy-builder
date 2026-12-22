@@ -1,34 +1,41 @@
-from types import ModuleType
 import sys
+from types import ModuleType
 
-from app.pipeline import term_extraction_spacy
+import pytest
+
+from app.pipeline.term_extraction_spacy import load_spacy
 
 
-def test_load_spacy_returns_cached_model(monkeypatch):
+@pytest.fixture(autouse=True)
+def _empty_cache():
+    load_spacy.cache_clear()
+    yield
+    load_spacy.cache_clear()
+
+
+def _install(monkeypatch, load):
     spacy = ModuleType("spacy")
-    loaded = []
-    spacy.load = lambda name: loaded.append(name) or {"model": name}
+    spacy.load = load
     monkeypatch.setitem(sys.modules, "spacy", spacy)
-    monkeypatch.setattr(term_extraction_spacy, "_nlp_models", {})
-
-    first = term_extraction_spacy.load_spacy("en")
-    second = term_extraction_spacy.load_spacy("en")
-
-    assert first == {"model": term_extraction_spacy.config.spacy_model_en}
-    assert second == first
-    assert len(loaded) == 1
 
 
-def test_load_spacy_handles_missing_model_and_unknown_lang(monkeypatch):
-    spacy = ModuleType("spacy")
+def test_model_is_loaded_once_and_without_the_slow_parts(monkeypatch):
+    calls = []
+    _install(monkeypatch, lambda name, exclude: calls.append((name, exclude)) or object())
 
-    def fail(_name):
-        raise OSError("missing")
+    assert load_spacy("en") is load_spacy("en")
+    ((_, exclude),) = calls
+    assert {"parser", "ner"} <= set(exclude)
 
-    spacy.load = fail
-    monkeypatch.setitem(sys.modules, "spacy", spacy)
-    monkeypatch.setattr(term_extraction_spacy, "_nlp_models", {})
 
-    assert term_extraction_spacy.load_spacy("ru") is None
-    assert term_extraction_spacy.load_spacy("de") is None
+@pytest.mark.parametrize("error", [OSError("no model"), ImportError("no pymorphy3")])
+def test_missing_model_is_reported_and_not_fatal(monkeypatch, error):
+    def fail(name, exclude):
+        raise error
 
+    _install(monkeypatch, fail)
+    assert load_spacy("ru") is None
+
+
+def test_language_without_a_model():
+    assert load_spacy("de") is None

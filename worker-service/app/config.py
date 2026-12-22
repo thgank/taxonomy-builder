@@ -86,10 +86,12 @@ class Config:
     )
     quality_max_hubness: float = float(os.getenv("QUALITY_MAX_HUBNESS", "6.0"))
     quality_max_lexical_noise_rate: float = float(os.getenv("QUALITY_MAX_LEXICAL_NOISE_RATE", "0.05"))
-    orphan_linking_enabled: bool = os.getenv("ORPHAN_LINKING_ENABLED", "true").lower() == "true"
+    # The stages below link terms that are merely similar in order to connect the graph. They raise the
+    # connectivity metrics with relations that no text supports, so they are opt-in.
+    orphan_linking_enabled: bool = os.getenv("ORPHAN_LINKING_ENABLED", "false").lower() == "true"
     orphan_link_threshold: float = float(os.getenv("ORPHAN_LINK_THRESHOLD", "0.57"))
     orphan_link_max_links: int = int(os.getenv("ORPHAN_LINK_MAX_LINKS", "30"))
-    component_bridging_enabled: bool = os.getenv("COMPONENT_BRIDGING_ENABLED", "true").lower() == "true"
+    component_bridging_enabled: bool = os.getenv("COMPONENT_BRIDGING_ENABLED", "false").lower() == "true"
     component_bridge_threshold: float = float(os.getenv("COMPONENT_BRIDGE_THRESHOLD", "0.54"))
     component_bridge_max_links: int = int(os.getenv("COMPONENT_BRIDGE_MAX_LINKS", "20"))
     min_parent_doc_freq: int = int(os.getenv("MIN_PARENT_DOC_FREQ", "3"))
@@ -140,7 +142,7 @@ class Config:
         os.getenv("ADAPTIVE_TARGET_COMPONENT_MIN_COUNT", "6")
     )
     orientation_sanity_enabled: bool = (
-        os.getenv("ORIENTATION_SANITY_ENABLED", "true").lower() == "true"
+        os.getenv("ORIENTATION_SANITY_ENABLED", "false").lower() == "true"
     )
     orientation_sanity_low_score_threshold: float = float(
         os.getenv("ORIENTATION_SANITY_LOW_SCORE_THRESHOLD", "0.62")
@@ -149,10 +151,10 @@ class Config:
         os.getenv("ORIENTATION_SANITY_MAX_REWRITES", "8")
     )
     connectivity_repair_enabled: bool = (
-        os.getenv("CONNECTIVITY_REPAIR_ENABLED", "true").lower() == "true"
+        os.getenv("CONNECTIVITY_REPAIR_ENABLED", "false").lower() == "true"
     )
     anchor_bridging_enabled: bool = (
-        os.getenv("ANCHOR_BRIDGING_ENABLED", "true").lower() == "true"
+        os.getenv("ANCHOR_BRIDGING_ENABLED", "false").lower() == "true"
     )
     root_consolidation_enabled: bool = (
         os.getenv("ROOT_CONSOLIDATION_ENABLED", "false").lower() == "true"
@@ -162,9 +164,6 @@ class Config:
     )
     root_consolidation_max_root_outdegree: int = int(
         os.getenv("ROOT_CONSOLIDATION_MAX_ROOT_OUTDEGREE", "2")
-    )
-    hearst_trigger_fallback_enabled: bool = (
-        os.getenv("HEARST_TRIGGER_FALLBACK_ENABLED", "true").lower() == "true"
     )
     coverage_recovery_enabled: bool = (
         os.getenv("COVERAGE_RECOVERY_ENABLED", "false").lower() == "true"

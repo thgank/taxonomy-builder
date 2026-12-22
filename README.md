@@ -32,8 +32,8 @@
 
 ```
 Upload docs → IMPORT → NLP → TERMS → BUILD → READY
-              (parse)  (lang) (TF-IDF  (Hearst +
-                        detect  TextRank) Embeddings)
+              (parse)  (lang) (noun    (Hearst patterns +
+                        detect) phrases) head nouns)
 ```
 
 ## Быстрый старт
@@ -74,8 +74,14 @@ docker compose -f docker-compose.dev.yml up -d
 ./mvnw spring-boot:run
 
 # 3. Worker локально (из worker-service, в активном venv)
+pip install -r requirements.txt
+python -m spacy download en_core_web_sm
+python -m spacy download ru_core_news_sm
 python -m app.main
 ```
+
+Модели spaCy нужны для английского и русского: без них термины режутся только по стоп-словам, результат заметно
+хуже, а в событиях задачи появляется предупреждение `No spaCy model for ...`. В Docker-образе модели уже есть.
 
 Остановить инфраструктуру:
 ```bash
@@ -342,25 +348,36 @@ curl -X DELETE "http://localhost:8080/api/taxonomies/{TAX_ID}/edges/{EDGE_ID}" \
 
 ### Извлечение терминов
 
-| Метод | Описание |
+Кандидаты: именные группы (до 4 слов) по частям речи из spaCy, для казахского по стоп-словам и окончаниям.
+Формы слова, написания через дефис и сокращения сводятся к одному термину: `LLMs` = `large language model`.
+Оценка растёт, если термин встречается во многих документах, сосредоточен в части из них (остаточный IDF)
+и связан с другими терминами: класс с примерами в тексте важнее случайного слова.
+
+| Метод | Чем измеряется заметность термина |
 |-------|----------|
-| **TF-IDF** | Статистический: TF-IDF по noun phrases и n-grams (1–3), фильтрация по частоте |
-| **TextRank** | Граф-based: co-occurrence graph + PageRank итерации |
-| **both** (default) | Взвешенное объединение обоих методов (α=0.6 для TF-IDF) |
+| **tfidf** | Распространённость по документам |
+| **textrank** | Место в графе соседних терминов (PageRank) |
+| **both** (default) | Среднее двух оценок |
 
 ### Построение иерархии
 
 | Метод | Описание |
 |-------|----------|
-| **hearst** | Rule-based: Hearst patterns ("X such as Y", "такие как" и др.) |
-| **embedding** | Sentence embeddings + HDBSCAN кластеризация + parent selection |
-| **hybrid** (default) | Комбинация обоих методов с дедупликацией |
+| **hearst** | Связи, прямо названные в тексте: "X such as Y", «X, такие как Y», «Y сияқты X» и др. У каждой связи хранится предложение-источник |
+| **embedding** | Sentence embeddings + HDBSCAN кластеризация + главное слово термина |
+| **hybrid** (default) | Шаблоны + главное слово термина: `neural network` это вид `network` |
+
+`hybrid` не использует эмбеддинги: близость терминов не означает связь «вид - род», и рядом со связями из текста
+кластеризация добавляла почти только ошибки.
 
 ### Пост-обработка
 
 - Удаление циклов (DFS cycle detection + разрыв слабейших рёбер)
+- Удаление лишних рёбер: `animal → cat` не нужно рядом с `animal → mammal → cat`
 - Ограничение глубины (`max_depth`, default=6)
-- Дедупликация терминов (rapidfuzz, threshold=85%)
+- По желанию: стадии, которые достраивают связность по сходству терминов (`ORPHAN_LINKING_ENABLED`,
+  `COMPONENT_BRIDGING_ENABLED`, `ANCHOR_BRIDGING_ENABLED`, `CONNECTIVITY_REPAIR_ENABLED`,
+  `ORIENTATION_SANITY_ENABLED`). По умолчанию выключены: такие рёбра улучшают метрики связности, но не подтверждены текстом
 - Версионирование: каждая сборка = новая `taxonomy_version`
 
 ## Конфигурация
@@ -373,8 +390,8 @@ curl -X DELETE "http://localhost:8080/api/taxonomies/{TAX_ID}/edges/{EDGE_ID}" \
 | `method_taxonomy` | string | `hybrid` | `hearst` / `embedding` / `hybrid` |
 | `max_terms` | int | `500` | Максимальное число терминов |
 | `min_freq` | int | `2` | Минимальная частота термина |
-| `similarity_threshold` | float | `0.55` | Порог cosine similarity для embedding |
-| `fuzz_threshold` | int | `85` | Порог rapidfuzz для дедупликации |
+| `similarity_threshold` | float | `0.55` | Порог cosine similarity для метода `embedding` |
+| `fuzz_threshold` | int | `85` | Насколько должны совпасть две формы слова, чтобы считаться одним словом. Только для текста без модели spaCy, кроме казахского |
 | `chunk_size` | int | `1000` | Размер чанка в символах |
 | `max_depth` | int | `6` | Максимальная глубина дерева |
 
@@ -419,12 +436,15 @@ taxonomy/
     │   └── pipeline/
     │       ├── ingestion.py         # PDF/DOCX/HTML/TXT → chunks
     │       ├── nlp.py               # Language detection
-    │       ├── term_extraction.py   # TF-IDF + TextRank
-    │       └── taxonomy_builder.py  # Hearst + Embeddings
+    │       ├── noun_phrases.py      # Noun phrases of a sentence
+    │       ├── relation_patterns.py # Hearst patterns (en, ru, kk)
+    │       ├── term_extraction.py   # Terms stage
+    │       ├── taxonomy_builder.py  # Build stage
+    │       └── taxonomy_build/      # Relation sources, optional stages, storage
     └── tests/
         ├── test_ingestion.py
-        ├── test_term_extraction.py
-        └── test_taxonomy_builder.py
+        ├── test_relation_patterns.py
+        └── test_pipeline_end_to_end.py
 ```
 
 ## Запуск тестов
@@ -450,7 +470,7 @@ pytest tests/ -v
 |------|-------------|-----------------|-----------|
 | English | ✅ `en_core_web_sm` | ✅ | ✅ (multilingual) |
 | Русский | ✅ `ru_core_news_sm` | ✅ | ✅ (multilingual) |
-| Қазақ | ⚠️ токенизация только | ⚠️ ограниченно | ✅ (multilingual) |
+| Қазақ | ⚠️ модели нет: стоп-слова и окончания | ⚠️ ограниченно | ✅ (multilingual) |
 
 ## Лицензия
 

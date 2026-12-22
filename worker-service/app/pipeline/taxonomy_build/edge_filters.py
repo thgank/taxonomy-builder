@@ -5,7 +5,7 @@ from collections import Counter
 
 from app.config import config
 from app.pipeline.term_extraction_cleaning import concept_quality_flags
-from app.pipeline.taxonomy_build.edge_scoring import edge_method
+from app.pipeline.taxonomy_build.edge_scoring import TEXT_METHODS, edge_method
 from app.pipeline.taxonomy_text import is_low_quality_label
 
 TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
@@ -381,6 +381,9 @@ def edge_rejection_reason(
     parent = edge["hypernym"]
     child = edge["hyponym"]
     method = edge_method(edge)
+    if method in TEXT_METHODS:
+        # The checks below guard guesses that were made from similarity.
+        return None if float(edge.get("score", 0.0)) >= min_score else "score_below_threshold"
     if not is_valid_parent_label(parent, concept_doc_freq):
         return "invalid_parent_label"
     if parent_validity_score(parent, concept_doc_freq) < 0.42:
@@ -453,14 +456,7 @@ def edge_rejection_reason(
         return semantic_only_acronym_reason
 
     if generic_child:
-        keep_generic_child = (
-            method in {"hearst", "hearst_trigger_fallback"}
-            and score >= max(min_score + 0.08, 0.72)
-            and max(semantic, sim) >= 0.58
-            and effective_lex >= 0.18
-        )
-        if not keep_generic_child:
-            return "generic_anchor_child"
+        return "generic_anchor_child"
 
     if generic_parent:
         if _unstable_modifier_tokens(parent, child):
@@ -468,17 +464,8 @@ def edge_rejection_reason(
         parent_df = int(concept_doc_freq.get(parent, 0))
         keep_generic_parent = (
             parent_df >= max(config.generic_anchor_parent_min_doc_freq, config.min_parent_doc_freq)
-            and (
-                (
-                    method in {"hearst", "hearst_trigger_fallback"}
-                    and score >= max(min_score, 0.68)
-                    and effective_lex >= 0.12
-                )
-                or (
-                    score >= config.generic_anchor_parent_min_score
-                    and (semantic >= 0.58 or effective_lex >= 0.24)
-                )
-            )
+            and score >= config.generic_anchor_parent_min_score
+            and (semantic >= 0.58 or effective_lex >= 0.24)
         )
         if not keep_generic_parent:
             return "generic_anchor_parent"
@@ -504,8 +491,6 @@ def edge_rejection_reason(
         if method in {"component_bridge", "component_anchor_bridge"} and float(edge.get("score", 0.0)) >= 0.68:
             return None
         if method == "component_anchor_bridge" and sim >= 0.58 and lex >= 0.18:
-            return None
-        if method in {"hearst", "hearst_trigger_fallback"} and sim >= 0.16 and float(edge.get("score", 0.0)) >= 0.56:
             return None
         if (
             recovery_mode

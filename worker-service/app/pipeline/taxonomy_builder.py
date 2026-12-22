@@ -1,6 +1,6 @@
 """
 Taxonomy Builder handler.
-Orchestrates Hearst + embedding methods, post-processing, quality gates, and DB writes.
+Orchestrates relation sources, optional post-processing, quality gates, and DB writes.
 """
 from __future__ import annotations
 
@@ -25,9 +25,11 @@ from app.pipeline.taxonomy_build.build_persistence import (
     persist_taxonomy_edges,
 )
 from app.pipeline.taxonomy_build.build_recovery_quality import (
-    evaluate_quality_gate_and_hubness,
+    check_quality_gate,
     run_postprocess_and_recovery,
 )
+from app.pipeline.taxonomy_build.graph_metrics import dedupe_pairs
+from app.pipeline.taxonomy_quality import drop_redundant_edges, limit_depth, remove_cycles
 
 
 def handle_build(session: Session, msg: dict) -> None:
@@ -144,7 +146,13 @@ def handle_build(session: Session, msg: dict) -> None:
         f"ranker_enabled={str(state.ranker_enabled).lower()}",
     )
 
-    _, violations = evaluate_quality_gate_and_hubness(ctx, state)
+    # Every stage above may add edges, so the shape is settled once, here.
+    state.unique_pairs = limit_depth(
+        drop_redundant_edges(remove_cycles(dedupe_pairs(state.unique_pairs))), ctx.settings.max_depth
+    )
+    if is_job_cancelled(session, job_id):  # the model calls above can take minutes
+        return
+    violations = check_quality_gate(ctx, state)
     if violations:
         add_job_event(ctx.session, ctx.job_id, "WARN", "Quality gate violations: " + "; ".join(violations))
         if ctx.settings.enforce_quality_gate:

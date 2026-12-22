@@ -3,26 +3,19 @@ from __future__ import annotations
 from collections import defaultdict
 
 
+# The text itself states these relations, their score is the chance that it was read right.
+TEXT_METHODS = {"hearst", "lexical_specialization"}
+
 CONNECTIVITY_METHOD_MIN_SCORES = {
     "component_bridge": 0.56,
     "component_anchor_bridge": 0.62,
     "orphan_safe_link": 0.58,
     "connectivity_repair_fallback": 0.56,
-    "hearst_trigger_fallback": 0.62,
-    "lexical_specialization": 0.62,
-    "domain_head_parent": 0.62,
-    "family_backbone": 0.64,
-    "backbone_root": 0.66,
 }
 
 METHOD_PRIORITY = {
-    "domain_head_parent": 90,
     "lexical_specialization": 85,
-    "backbone_root": 84,
-    "family_backbone": 83,
     "hearst": 80,
-    "hearst_soft": 72,
-    "hearst_trigger_fallback": 70,
     "embedding_clustering": 60,
     "embedding_clustering_secondary_parent": 55,
     "embedding_clustering_relaxed": 50,
@@ -77,6 +70,9 @@ def adaptive_method_thresholds(
         by_method[edge_method(e)].append(float(e.get("score", 0.0)))
     out: dict[str, float] = {}
     for method, scores in by_method.items():
+        if method in TEXT_METHODS:
+            out[method] = base_min_score
+            continue
         if len(scores) < 4:
             out[method] = min(base_min_score, CONNECTIVITY_METHOD_MIN_SCORES.get(method, base_min_score))
             continue

@@ -47,12 +47,9 @@ class BuildSettings:
     root_consolidation_min_similarity: float
     root_consolidation_max_root_outdegree: int
     root_consolidation_max_links: int
-    hearst_trigger_fallback_enabled: bool
-    hearst_trigger_fallback_max_pairs: int
     anchor_bridge_max_links: int
     connectivity_repair_max_links: int
     coverage_recovery_max_links: int
-    hearst_soft_mode: bool
     adaptive_thresholds_enabled: bool
     threshold_profile_name: str
     edge_ranker_enabled: bool
@@ -283,12 +280,6 @@ def load_build_settings(params: dict, concept_count: int) -> BuildSettings:
         root_consolidation_max_links=int(
             params.get("root_consolidation_max_links", max(6, concept_count // 8))
         ),
-        hearst_trigger_fallback_enabled=bool(
-            params.get("hearst_trigger_fallback_enabled", config.hearst_trigger_fallback_enabled)
-        ),
-        hearst_trigger_fallback_max_pairs=int(
-            params.get("hearst_trigger_fallback_max_pairs", max(5, concept_count // 8))
-        ),
         anchor_bridge_max_links=int(
             params.get("anchor_bridge_max_links", max(12, concept_count // 3))
         ),
@@ -298,7 +289,6 @@ def load_build_settings(params: dict, concept_count: int) -> BuildSettings:
         coverage_recovery_max_links=int(
             params.get("coverage_recovery_max_links", max(8, concept_count // 5))
         ),
-        hearst_soft_mode=bool(params.get("hearst_soft_mode", True)),
         adaptive_thresholds_enabled=bool(
             params.get("adaptive_thresholds_enabled", config.adaptive_thresholds_enabled)
         ),

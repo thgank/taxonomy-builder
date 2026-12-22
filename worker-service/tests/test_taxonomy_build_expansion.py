@@ -38,7 +38,6 @@ def _ctx(**settings_overrides):
         collection_id="col-1",
         taxonomy_version_id="tax-1",
         params={},
-        chunks=[],
         concepts=["a", "b", "c", "d"],
         concept_labels=concept_labels,
         concept_map={
@@ -86,7 +85,6 @@ def test_accept_new_edges_accepts_and_defers_soft_rejections(monkeypatch):
         {"hypernym": "energy", "hyponym": "microgrid", "score": 0.4, "evidence": {"method": "hearst"}},
     ]
 
-    monkeypatch.setattr(build_expansion, "compute_pair_cooccurrence", lambda _chunks, _labels: {})
     monkeypatch.setattr(build_expansion, "extract_edge_features", lambda *_args, **_kwargs: {"semantic_similarity": 0.8, "lexical_similarity": 0.3, "cooccurrence_support": 0.1, "parent_validity": 0.9, "method": "hearst", "lang": "en"})
     monkeypatch.setattr(build_expansion, "edge_min_score", lambda *_args, **_kwargs: 0.5)
     monkeypatch.setattr(build_expansion, "predict_ranker_score", lambda *_args, **_kwargs: None)
@@ -120,7 +118,6 @@ def test_accept_new_edges_skips_llm_for_component_bridging_candidates(monkeypatc
         }
     ]
 
-    monkeypatch.setattr(build_expansion, "compute_pair_cooccurrence", lambda _chunks, _labels: {})
     monkeypatch.setattr(
         build_expansion,
         "extract_edge_features",
@@ -189,7 +186,6 @@ def test_accept_new_edges_keeps_high_confidence_llm_accept_over_soft_threshold_f
         }
     ]
 
-    monkeypatch.setattr(build_expansion, "compute_pair_cooccurrence", lambda _chunks, _labels: {})
     monkeypatch.setattr(
         build_expansion,
         "extract_edge_features",
@@ -258,7 +254,6 @@ def test_accept_new_edges_applies_stricter_ranker_gate_for_low_trust_repair(monk
         }
     ]
 
-    monkeypatch.setattr(build_expansion, "compute_pair_cooccurrence", lambda _chunks, _labels: {})
     monkeypatch.setattr(
         build_expansion,
         "extract_edge_features",
@@ -314,7 +309,6 @@ def test_accept_new_edges_keeps_structural_component_bridge_under_hypernym_ranke
         }
     ]
 
-    monkeypatch.setattr(build_expansion, "compute_pair_cooccurrence", lambda _chunks, _labels: {})
     monkeypatch.setattr(
         build_expansion,
         "extract_edge_features",

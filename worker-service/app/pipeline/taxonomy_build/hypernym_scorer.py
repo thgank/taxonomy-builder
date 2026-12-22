@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.pipeline.taxonomy_build.edge_scoring import blend_scores
+from app.pipeline.taxonomy_build.edge_scoring import TEXT_METHODS, blend_scores
 
 
 def score_hypernym_candidate(
@@ -13,6 +13,8 @@ def score_hypernym_candidate(
     ranker_alpha: float = 0.45,
     evidence_alpha: float = 0.12,
 ) -> float:
+    if method in TEXT_METHODS:
+        return blend_scores(base_score, ranker_score, None, ranker_alpha)
     score = float(base_score)
     family_overlap = float(features.get("family_overlap_count", 0.0) or 0.0)
     child_contains_parent = float(features.get("child_contains_parent_tokens", 0.0) or 0.0)
@@ -36,8 +38,6 @@ def score_hypernym_candidate(
         score -= 0.12 * semantic_only_risk
         if family_overlap <= 0.0 and child_root_match <= 0.0 and backbone_bridge <= 0.0:
             score -= 0.06
-    if method in {"family_backbone", "backbone_root"}:
-        score += 0.06
     score = max(0.0, min(1.0, score))
     return blend_scores(
         base_score=score,

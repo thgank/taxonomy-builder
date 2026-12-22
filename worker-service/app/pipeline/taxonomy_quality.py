@@ -154,6 +154,28 @@ def remove_cycles(edges: list[dict]) -> list[dict]:
     return kept
 
 
+def drop_redundant_edges(edges: list[dict]) -> list[dict]:
+    """animal > cat says nothing new next to animal > mammal > cat, unless it is the better supported one."""
+    children: dict[str, dict[str, float]] = defaultdict(dict)
+    for e in edges:
+        children[e["hypernym"]][e["hyponym"]] = float(e.get("score", 0.0))
+
+    def has_detour(parent: str, child: str) -> bool:
+        enough = children[parent][child]
+        stack = [node for node, score in children[parent].items() if node != child and score >= enough]
+        seen: set[str] = set()
+        while stack:
+            node = stack.pop()
+            if node == child:
+                return True
+            if node not in seen:
+                seen.add(node)
+                stack.extend(n for n, score in children.get(node, {}).items() if score >= enough)
+        return False
+
+    return [e for e in edges if not has_detour(e["hypernym"], e["hyponym"])]
+
+
 def limit_depth(edges: list[dict], max_depth: int) -> list[dict]:
     parents = {e["hypernym"] for e in edges}
     children_set = {e["hyponym"] for e in edges}

@@ -41,8 +41,6 @@ def allow_cross_family_edge(
     child_families = set(getattr(ctx, "family_map", {}).get(child, ()))
     if parent in backbone_roots and child_families and score >= 0.62:
         return True
-    if normalized_method in {"backbone_root", "family_backbone"} and score >= 0.60:
-        return True
     if (
         normalized_method == "llm_cluster_plan"
         and score >= 0.72
@@ -55,17 +53,6 @@ def allow_cross_family_edge(
     ):
         return True
     return False
-
-
-def backbone_seed_priority(ctx, edge: dict) -> float:
-    parent = str(edge.get("hypernym", "") or "")
-    child = str(edge.get("hyponym", "") or "")
-    method = str((edge.get("evidence", {}) or {}).get("method") or "")
-    bonus = 0.0
-    if method in {"backbone_root", "family_backbone"}:
-        bonus += 0.20
-    bonus += 0.08 * family_compatibility_score(ctx, parent, child)
-    return bonus
 
 
 def low_trust_repair_profile(ctx, parent: str, child: str, features: dict) -> dict[str, float | bool]:

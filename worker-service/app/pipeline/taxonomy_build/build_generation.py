@@ -5,55 +5,23 @@ from app.job_helper import add_job_event, update_job_status
 from app.pipeline.taxonomy_build.build_types import BuildContext, BuildState
 from app.pipeline.taxonomy_build.edge_filters import edge_rejection_reason, parent_validity_score
 from app.pipeline.taxonomy_build.edge_scoring import (
+    TEXT_METHODS,
     adaptive_method_thresholds,
     edge_method,
     edge_min_score,
     threshold_from_profile,
 )
-from app.pipeline.taxonomy_build.family_taxonomy import (
-    build_backbone_candidate_edges,
-    filter_family_compatible_edges,
-)
+from app.pipeline.taxonomy_build.family_taxonomy import filter_family_compatible_edges
+from app.pipeline.taxonomy_build.graph_metrics import dedupe_pairs
 from app.pipeline.taxonomy_build.hypernym_ranker_features import build_ranker_feature_map
 from app.pipeline.taxonomy_build.hypernym_features import build_hypernym_features
 from app.pipeline.taxonomy_build.hypernym_scorer import score_hypernym_candidate
-from app.pipeline.taxonomy_build.lexical_specialization import (
-    extract_domain_head_parent_pairs,
-    extract_lexical_specialization_pairs,
-)
 from app.pipeline.taxonomy_build.llm_edge_judge import apply_llm_to_candidates, should_force_accept
-from app.pipeline.taxonomy_build.pair_ops import (
-    collapse_bidirectional_pairs,
-    compute_pair_cooccurrence,
-    method_weight,
-)
+from app.pipeline.taxonomy_build.pair_ops import collapse_bidirectional_pairs, method_weight
+from app.pipeline.taxonomy_build.text_relations import head_noun_pairs, pattern_pairs
 from app.pipeline.taxonomy_embedding import build_embedding_hierarchy
-from app.pipeline.taxonomy_quality import limit_depth, remove_cycles
-from app.pipeline.taxonomy_text import extract_hearst_pairs, extract_hearst_trigger_pairs, tokenize
-
-
-def _merge_duplicate_pairs(pairs: list[dict]) -> list[dict]:
-    seen_pairs: set[tuple[str, str]] = set()
-    unique_pairs: list[dict] = []
-    for pair in pairs:
-        key = (pair["hypernym"], pair["hyponym"])
-        if key not in seen_pairs:
-            seen_pairs.add(key)
-            unique_pairs.append(pair)
-            continue
-        for up in unique_pairs:
-            if (up["hypernym"], up["hyponym"]) != key:
-                continue
-            up["score"] = max(up["score"], pair["score"])
-            up_evidence = up.get("evidence", [])
-            pair_evidence = pair.get("evidence", [])
-            if isinstance(up_evidence, dict):
-                up_evidence = [up_evidence]
-            if isinstance(pair_evidence, dict):
-                pair_evidence = [pair_evidence]
-            up["evidence"] = up_evidence + pair_evidence
-            break
-    return unique_pairs
+from app.pipeline.taxonomy_quality import remove_cycles
+from app.pipeline.taxonomy_text import tokenize
 
 
 def _token_jaccard(a: str, b: str) -> float:
@@ -86,7 +54,6 @@ def _infer_edge_lang(ctx: BuildContext, parent_label: str, child_label: str) -> 
 def extract_edge_features(
     ctx: BuildContext,
     edge: dict,
-    cooc_support: dict[tuple[str, str], float],
     parent_degree: dict[str, int],
 ) -> dict[str, float | str]:
     parent = edge["hypernym"]
@@ -103,7 +70,7 @@ def extract_edge_features(
         _evidence_value(edge, "cosine_similarity"),
         _evidence_value(edge, "similarity"),
     )
-    cooc = float(cooc_support.get((parent, child), 0.0))
+    cooc = float(ctx.cooccurrence.get((parent, child), 0.0))
     parent_validity = parent_validity_score(parent, ctx.concept_doc_freq)
     features = {
         "parent_label": parent,
@@ -270,48 +237,21 @@ def build_candidate_log(
 
 def build_all_relation_candidates(ctx: BuildContext) -> list[dict]:
     all_pairs: list[dict] = []
-    concept_set = set(ctx.concept_labels)
     if ctx.method in ("hearst", "hybrid"):
-        hearst_pairs: list[dict] = []
-        hearst_soft_pairs: list[dict] = []
-        hearst_trigger_pairs: list[dict] = []
-        for lang, group_chunks in ctx.lang_groups.items():
-            lang_hard = extract_hearst_pairs(group_chunks, concept_set, lang, soft_mode=False)
-            hearst_pairs.extend(lang_hard)
-            lang_soft: list[dict] = []
-            if ctx.settings.hearst_soft_mode:
-                lang_soft = extract_hearst_pairs(group_chunks, concept_set, lang, soft_mode=True)
-                hearst_soft_pairs.extend(lang_soft)
-            if ctx.settings.hearst_trigger_fallback_enabled:
-                hard_min_expected = max(4, len(ctx.concepts) // 25)
-                current_lang_hearst = len(lang_hard) + len(lang_soft)
-                if current_lang_hearst < hard_min_expected:
-                    hearst_trigger_pairs.extend(
-                        extract_hearst_trigger_pairs(
-                            group_chunks,
-                            concept_set,
-                            lang=lang,
-                            concept_doc_freq=ctx.concept_doc_freq,
-                            max_pairs=max(6, ctx.settings.hearst_trigger_fallback_max_pairs // max(1, len(ctx.lang_groups))),
-                        )
-                    )
-        if hearst_soft_pairs:
-            hearst_pairs.extend(hearst_soft_pairs)
-        if hearst_trigger_pairs:
-            hearst_pairs.extend(hearst_trigger_pairs)
-        hearst_pairs = filter_family_compatible_edges(ctx, hearst_pairs)
-        all_pairs.extend(hearst_pairs)
+        pairs = pattern_pairs(ctx.lang_groups, ctx.concepts)
+        all_pairs.extend(pairs)
         add_job_event(
             ctx.session,
             ctx.job_id,
             "INFO",
-            f"Hearst patterns found {len(hearst_pairs)} relations across langs={ctx.lang_counts} "
-            f"(soft_mode={ctx.settings.hearst_soft_mode}, trigger_fallback={len(hearst_trigger_pairs)})",
+            f"Hearst patterns found {len(pairs)} relations across langs={ctx.lang_counts}",
         )
         update_job_status(ctx.session, ctx.job_id, "RUNNING", progress=30)
 
-    if ctx.method in ("embedding", "hybrid"):
-        emb_pairs = build_embedding_hierarchy(
+    # Clustering says that two terms are close, not that one is a kind of the other: next to the pairs
+    # found in the text it adds almost only wrong ones, so the hybrid method does without it.
+    if ctx.method == "embedding":
+        pairs = build_embedding_hierarchy(
             ctx.concepts,
             ctx.settings.sim_threshold,
             parent_pool_size=ctx.settings.parent_pool_size,
@@ -323,61 +263,22 @@ def build_all_relation_candidates(ctx: BuildContext) -> list[dict]:
             primary_family_by_concept=ctx.primary_family_by_concept,
             backbone_roots=ctx.backbone_roots,
         )
-        emb_pairs = filter_family_compatible_edges(ctx, emb_pairs)
-        all_pairs.extend(emb_pairs)
-        add_job_event(
-            ctx.session,
-            ctx.job_id,
-            "INFO",
-            f"Embedding clustering found {len(emb_pairs)} relations",
-        )
-        update_job_status(ctx.session, ctx.job_id, "RUNNING", progress=60)
+        pairs = filter_family_compatible_edges(ctx, pairs)
+        all_pairs.extend(pairs)
+        add_job_event(ctx.session, ctx.job_id, "INFO", f"Embedding clustering found {len(pairs)} relations")
+
     if ctx.method in ("embedding", "hybrid"):
-        lexical_pairs = extract_lexical_specialization_pairs(
-            ctx.concepts,
-            ctx.concept_doc_freq,
-            min_parent_doc_freq=ctx.settings.min_parent_doc_freq,
-            max_pairs=max(6, len(ctx.concepts) // 5),
-        )
-        if lexical_pairs:
-            all_pairs.extend(lexical_pairs)
-            add_job_event(
-                ctx.session,
-                ctx.job_id,
-                "INFO",
-                f"Lexical specialization found {len(lexical_pairs)} relations",
-            )
-        domain_head_pairs = extract_domain_head_parent_pairs(
-            ctx.concepts,
-            ctx.concept_doc_freq,
-            min_parent_doc_freq=ctx.settings.min_parent_doc_freq,
-            max_pairs=max(8, len(ctx.concepts) // 4),
-        )
-        if domain_head_pairs:
-            all_pairs.extend(domain_head_pairs)
-            add_job_event(
-                ctx.session,
-                ctx.job_id,
-                "INFO",
-                f"Domain head parent recovery found {len(domain_head_pairs)} relations",
-            )
-        backbone_pairs = build_backbone_candidate_edges(ctx)
-        if backbone_pairs:
-            all_pairs.extend(backbone_pairs)
-            add_job_event(
-                ctx.session,
-                ctx.job_id,
-                "INFO",
-                f"Backbone family induction found {len(backbone_pairs)} relations",
-            )
+        pairs = head_noun_pairs(ctx.concepts)
+        all_pairs.extend(pairs)
+        add_job_event(ctx.session, ctx.job_id, "INFO", f"Head nouns of the terms give {len(pairs)} relations")
+        update_job_status(ctx.session, ctx.job_id, "RUNNING", progress=60)
     return all_pairs
 
 
 def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
-    unique_pairs = _merge_duplicate_pairs(all_pairs)
+    unique_pairs = dedupe_pairs(all_pairs)
     unique_pairs = collapse_bidirectional_pairs(unique_pairs, ctx.concept_doc_freq)
     unique_pairs = remove_cycles(unique_pairs)
-    unique_pairs = limit_depth(unique_pairs, ctx.settings.max_depth)
 
     min_edge_accept_score = float(
         ctx.params.get("min_edge_accept_score", config.min_edge_accept_score)
@@ -387,7 +288,6 @@ def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
         min_edge_accept_score,
         ctx.settings.adaptive_edge_accept_percentile,
     )
-    cooc_support = compute_pair_cooccurrence(ctx.chunks, ctx.concept_labels)
     parent_degree: dict[str, int] = {}
     for edge in unique_pairs:
         parent_degree[edge["hypernym"]] = parent_degree.get(edge["hypernym"], 0) + 1
@@ -399,7 +299,7 @@ def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
     soft_reject_reasons = {"score_below_threshold", "low_semantic_evidence", "single_to_single"}
     for edge in unique_pairs:
         method = edge_method(edge)
-        features = extract_edge_features(ctx, edge, cooc_support, parent_degree)
+        features = extract_edge_features(ctx, edge, parent_degree)
         default_min_score = edge_min_score(edge, min_edge_accept_score, method_thresholds)
         if ctx.settings.adaptive_thresholds_enabled:
             prof_min = threshold_from_profile(
@@ -433,7 +333,7 @@ def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
             ranker_score = None
         final_score = score_hypernym_candidate(
             method=method,
-            base_score=composite,
+            base_score=base if method in TEXT_METHODS else composite,
             features=features,
             ranker_score=ranker_score,
             evidence_score=evidence_score if ctx.settings.evidence_linking_enabled else None,
@@ -442,7 +342,7 @@ def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
         )
         edge["score"] = round(final_score, 4)
         ev = edge.get("evidence", {})
-        if isinstance(ev, dict):
+        if isinstance(ev, dict) and method not in TEXT_METHODS:
             ev["semantic_similarity"] = round(float(features["semantic_similarity"]), 4)
             ev["lexical_similarity"] = round(float(features["lexical_similarity"]), 4)
             ev["cooccurrence_support"] = round(cooc, 4)
@@ -487,7 +387,7 @@ def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
         evidence_score = item["evidence_score"]
         if item.get("llm_reversed"):
             llm_features = {k: v for k, v in features.items() if str(k).startswith("llm_")}
-            features = extract_edge_features(ctx, edge, cooc_support, parent_degree)
+            features = extract_edge_features(ctx, edge, parent_degree)
             features.update(llm_features)
             item["features"] = features
             method = edge_method(edge)

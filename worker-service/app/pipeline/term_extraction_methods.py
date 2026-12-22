@@ -1,164 +1,170 @@
+"""
+Term candidates: every noun phrase of a collection with its spellings and mentions.
+
+"LLM", "LLMs", "large language models" and "Large-Language Model" are one term.
+"""
 from __future__ import annotations
 
-import math
 import re
 from collections import Counter, defaultdict
-from typing import Any
+from dataclasses import dataclass, field
+from functools import lru_cache
+from os.path import commonprefix
 
-from app.db import DocumentChunk
-from app.pipeline.term_extraction_cleaning import is_noise_token, normalize_term
-from app.pipeline.term_extraction_constants import TOKEN_RE
+from app.pipeline.noun_phrases import Phrase, Token
 
-
-def split_phrase(phrase: str) -> list[str]:
-    parts = re.split(
-        r"\s*(?:,|;|/|\band\b|\bor\b|\bи\b|\bили\b|\bжәне\b|\bнемесе\b)\s*",
-        phrase.strip(),
-        flags=re.IGNORECASE,
-    )
-    return [p.strip() for p in parts if len(p.strip()) >= 2]
+Key = tuple[str, ...]
+_WORD_SPLIT_RE = re.compile(r"[ -]")
+_RUSSIAN_RE = re.compile(r"[а-яё]", re.IGNORECASE)
 
 
-def is_allowed_np(span: Any) -> bool:
-    tokens = [t for t in span if not t.is_space and not t.is_punct]
-    if not tokens or len(tokens) > 4:
-        return False
-    allowed = {"ADJ", "NOUN", "PROPN", "NUM"}
-    if any(t.pos_ not in allowed for t in tokens):
-        return False
-    if tokens[-1].pos_ not in {"NOUN", "PROPN"}:
-        return False
-    return any(t.pos_ in {"NOUN", "PROPN"} for t in tokens)
+@dataclass
+class Term:
+    key: Key
+    forms: Counter = field(default_factory=Counter)  # (spelling, rank of the form) -> mentions
+    mentions: list[tuple[int, int, int]] = field(default_factory=list)  # chunk number, start and end offset
+    longer: Counter = field(default_factory=Counter)  # longer terms that this one was a part of
+    singular: bool = False  # the texts use the singular of the head noun, even if not in this term
+
+    def absorb(self, other: Term) -> None:
+        self.forms.update(other.forms)
+        self.mentions += other.mentions
+        self.longer.update(other.longer)
+
+    @property
+    def label(self) -> str:
+        """The dictionary form, in lower case unless the texts capitalise it: "robot", "NASA mission"."""
+        forms = {f: n for f, n in self.forms.items() if len(_WORD_SPLIT_RE.split(f[0])) == len(self.key)} or self.forms
+        total = sum(forms.values())
+        by_rank: dict[int, Counter] = defaultdict(Counter)
+        for (text, rank), count in forms.items():
+            by_rank[rank][text] += count
+        rank = max(r for r, texts in by_rank.items() if texts.total() >= 0.02 * total)
+        text = min(by_rank[rank], key=lambda t: (-by_rank[rank][t], t))
+        if sum(n for (form, _), n in forms.items() if form.islower()) >= 0.1 * total:
+            text = text.lower()
+        if rank == 0 and _RUSSIAN_RE.search(text):
+            return nominative(text)
+        last = _WORD_SPLIT_RE.split(text)[-1]
+        if rank == 0 and last.endswith("s") and not last.endswith("ics"):
+            if last[:-1].isupper():  # "SVMs"
+                return text[:-1]
+            if last.islower() and self.singular:
+                return text[: -len(last)] + self.key[-1]
+        return text
+
+    @property
+    def spellings(self) -> list[str]:
+        """All spellings, the most frequent first; those that differ only in case are given once."""
+        counts: Counter = Counter()
+        for (text, _), count in self.forms.items():
+            counts[text] += count
+        unique: dict[str, str] = {}
+        for text in sorted(counts, key=lambda t: (-counts[t], t)):
+            unique.setdefault(text.lower(), text)
+        return list(unique.values())
 
 
-def extract_noun_phrases_spacy(text: str, nlp_model: Any) -> list[str]:
-    doc = nlp_model(text[:100_000])
-    phrases = []
-    for np in doc.noun_chunks:
-        if not is_allowed_np(np):
-            continue
-        clean = np.text.strip()
-        for part in split_phrase(clean):
-            phrases.append(part)
-    for token in doc:
-        if token.pos_ in ("NOUN", "PROPN") and len(token.text) > 2:
-            phrases.append(token.text)
-    return phrases
+@lru_cache(maxsize=1)
+def _russian_morphology():
+    import pymorphy3  # comes with the Russian spaCy model
+
+    return pymorphy3.MorphAnalyzer()
 
 
-def extract_ngrams(text: str, ns: tuple[int, ...] = (1, 2)) -> list[str]:
-    tokens = [t.lower() for t in TOKEN_RE.findall(text) if len(t) >= 2]
-    tokens = [t for t in tokens if not is_noise_token(t)]
-    grams = []
-    for n in ns:
-        for i in range(len(tokens) - n + 1):
-            grams.append(" ".join(tokens[i : i + n]))
-    return grams
+def nominative(text: str) -> str:
+    """ "нервной системы" -> "нервная система". The words after the head noun keep their form."""
+    try:
+        morphology = _russian_morphology()
+    except ImportError:
+        return text
+    words = text.split()
+    forms = []  # for each word up to the head noun: its reading in every (case, number)
+    for word in words:
+        readings = {(p.tag.case, p.tag.number): p for p in reversed(morphology.parse(word)) if p.tag.case not in (None, "nomn")}
+        forms.append(readings)
+        if any(p.tag.POS == "NOUN" for p in readings.values()):
+            break
+    agreed = [k for k in forms[-1] if all(k in readings for readings in forms)]
+    if not agreed:
+        return text
+    best = max(agreed, key=lambda k: sum(readings[k].score for readings in forms))
+    gender = forms[-1][best].tag.gender if best[1] == "sing" else None  # "пассажирского" is masculine or neuter
+    for i, readings in enumerate(forms):
+        form = readings[best].inflect({"nomn", gender} if gender else {"nomn"})
+        if form is not None:
+            kept = len(commonprefix([words[i].lower(), form.word]))  # as written: "ВИЧ-инфекц" + "ия"
+            words[i] = words[i][:kept] + form.word[kept:]
+    return " ".join(words)
 
 
-def tfidf_extract(
-    chunks: list[DocumentChunk],
-    nlp_model: Any,
-    max_terms: int,
-    min_freq: int,
-    min_doc_freq: int,
-) -> dict[str, float]:
-    term_doc_map: dict[str, set] = defaultdict(set)
-    term_count: Counter = Counter()
-    for chunk in chunks:
-        candidates = extract_noun_phrases_spacy(chunk.text, nlp_model) if nlp_model else extract_ngrams(chunk.text)
-        seen_in_chunk: set[str] = set()
-        for raw in candidates:
-            norm = normalize_term(raw, nlp_model)
-            if not norm:
+class TermIndex:
+    """Terms by key. `resolve` maps an abbreviation or another spelling to the key it is stored under."""
+
+    def __init__(self, parsed: list[list[Token]], phrases: list[list[Phrase]]) -> None:
+        self._same = find_abbreviations(parsed, phrases)
+        self.terms: dict[Key, Term] = {}
+        self._wider: dict[Key, list[Key]] = {}
+        for number, (tokens, found) in enumerate(zip(parsed, phrases)):
+            for phrase in found:
+                self._add(number, tokens, phrase)
+        singular = {text.lower() for term in self.terms.values() for text, rank in term.forms if rank == 2}
+        for key, term in self.terms.items():
+            term.singular = key[-1] in singular
+        self._merge_spellings()
+
+    def resolve(self, key: Key) -> Key:
+        while key in self._same:
+            key = self._same[key]
+        return key
+
+    def wider(self, key: Key) -> list[Key]:
+        """Shorter names of the same head, the longest first: large language model -> language model, model."""
+        found = (self.resolve(k) for k in self._wider.get(key, ()))
+        return [k for k in found if k != key]
+
+    def _add(self, number: int, tokens: list[Token], phrase: Phrase) -> None:
+        whole = phrase.names[0]
+        for names in (phrase.names, *phrase.inner):
+            for i, name in enumerate(names):
+                key = self.resolve(name.key)
+                term = self.terms.get(key) or self.terms.setdefault(key, Term(key))
+                last = tokens[name.end - 1]
+                term.forms[name.text, name.rank] += 1
+                term.mentions.append((number, tokens[name.start].start, last.start + len(last.text)))
+                if i:
+                    term.longer[self.resolve(names[0].key)] += 1
+                elif names is not phrase.names and whole.start <= name.start and name.end <= whole.end:
+                    term.longer[self.resolve(whole.key)] += 1
+                if i + 1 < len(names):
+                    self._wider.setdefault(key, [n.key for n in names[i + 1 :]])
+
+    def _merge_spellings(self) -> None:
+        """fine-tuning = fine tuning = finetuning."""
+        spelled: dict[str, list[Key]] = defaultdict(list)
+        for key in sorted(self.terms, key=lambda k: (-len(self.terms[k].mentions), k)):
+            spelled["".join(key)].append(key)
+        for main, *others in spelled.values():
+            for other in others:
+                self.terms[main].absorb(self.terms.pop(other))
+                self._same[other] = main
+
+
+def find_abbreviations(parsed: list[list[Token]], phrases: list[list[Phrase]]) -> dict[Key, Key]:
+    """ "large language models (LLMs)" -> {("llm",): ("large", "language", "model")}."""
+    found: dict[Key, Counter] = defaultdict(Counter)
+    for tokens, in_chunk in zip(parsed, phrases):
+        ending_at = {p.end: p for p in in_chunk}
+        for phrase in in_chunk:
+            a, b = phrase.start, phrase.end
+            if b - a != 1 or not (0 < a and b < len(tokens) and tokens[a - 1].text == "(" and tokens[b].text == ")"):
                 continue
-            term_count[norm] += 1
-            if norm not in seen_in_chunk:
-                term_doc_map[norm].add(str(chunk.document_id))
-                seen_in_chunk.add(norm)
-
-    num_docs = len(set(str(c.document_id) for c in chunks)) or 1
-    scores: dict[str, float] = {}
-    for term, count in term_count.items():
-        if count < min_freq or len(term_doc_map[term]) < min_doc_freq:
-            continue
-        tf = math.log1p(count)
-        idf = math.log1p(num_docs / len(term_doc_map[term]))
-        scores[term] = round(tf * idf, 4)
-    sorted_terms = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-    return dict(sorted_terms[:max_terms])
-
-
-def textrank_extract(
-    chunks: list[DocumentChunk],
-    nlp_model: Any,
-    max_terms: int,
-    window: int = 4,
-    iterations: int = 30,
-    damping: float = 0.85,
-) -> dict[str, float]:
-    import numpy as np
-
-    all_tokens: list[list[str]] = []
-    for chunk in chunks:
-        text = chunk.text.lower()
-        tokens = [t for t in TOKEN_RE.findall(text) if len(t) >= 2]
-        tokens = [t for t in tokens if not is_noise_token(t)]
-        if nlp_model:
-            doc = nlp_model(chunk.text[:50_000])
-            tokens = [t.lemma_.lower() for t in doc if t.pos_ in ("NOUN", "PROPN", "ADJ") and len(t.text) > 2]
-            tokens = [t for t in tokens if not is_noise_token(t)]
-        all_tokens.append(tokens)
-
-    vocab: dict[str, int] = {}
-    for tokens in all_tokens:
-        for t in tokens:
-            if t not in vocab:
-                vocab[t] = len(vocab)
-    n = len(vocab)
-    if n == 0:
-        return {}
-
-    cooccur = np.zeros((n, n), dtype=np.float32)
-    for tokens in all_tokens:
-        for i, t1 in enumerate(tokens):
-            for j in range(i + 1, min(i + window + 1, len(tokens))):
-                t2 = tokens[j]
-                if t1 in vocab and t2 in vocab:
-                    idx1, idx2 = vocab[t1], vocab[t2]
-                    cooccur[idx1][idx2] += 1
-                    cooccur[idx2][idx1] += 1
-    col_sums = cooccur.sum(axis=0)
-    col_sums[col_sums == 0] = 1
-    matrix = cooccur / col_sums
-    scores = np.ones(n) / n
-    for _ in range(iterations):
-        scores = (1 - damping) / n + damping * matrix @ scores
-    inv_vocab = {v: k for k, v in vocab.items()}
-    result: dict[str, float] = {inv_vocab[idx]: round(float(scores[idx]), 6) for idx in range(n)}
-    sorted_terms = sorted(result.items(), key=lambda x: x[1], reverse=True)
-    return dict(sorted_terms[:max_terms])
-
-
-def merge_scores(
-    tfidf_scores: dict[str, float],
-    textrank_scores: dict[str, float],
-    alpha: float = 0.6,
-) -> dict[str, float]:
-    all_terms = set(tfidf_scores) | set(textrank_scores)
-    if not all_terms:
-        return {}
-
-    def norm(d: dict[str, float]) -> dict[str, float]:
-        if not d:
-            return {}
-        mx = max(d.values()) or 1.0
-        return {k: v / mx for k, v in d.items()}
-
-    n_tfidf = norm(tfidf_scores)
-    n_tr = norm(textrank_scores)
-    merged: dict[str, float] = {}
-    for term in all_terms:
-        merged[term] = round(alpha * n_tfidf.get(term, 0) + (1 - alpha) * n_tr.get(term, 0), 4)
-    return dict(sorted(merged.items(), key=lambda x: x[1], reverse=True))
-
+            short = tokens[a].text.removesuffix("s")
+            long = ending_at.get(a - 1)
+            if long is None or not (2 <= len(short) <= 7 and short.isupper()):
+                continue
+            for name in long.names:
+                if [w[:1].upper() for w in _WORD_SPLIT_RE.split(name.text)] == list(short):
+                    found[phrase.names[0].key][name.key] += 1
+                    break
+    return {short: longs.most_common(1)[0][0] for short, longs in found.items()}

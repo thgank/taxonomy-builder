@@ -50,9 +50,6 @@ def filter_family_compatible_edges(ctx, pairs: list[dict]) -> list[dict]:
         parent = str(edge.get("hypernym", "") or "")
         child = str(edge.get("hyponym", "") or "")
         method = edge_method(edge)
-        if method in {"lexical_specialization", "domain_head_parent", "backbone_root", "family_backbone"}:
-            kept.append(edge)
-            continue
         if method in EMBEDDING_METHODS and _embedding_edge_has_semantic_support(ctx, edge, parent, child):
             kept.append(edge)
             continue
@@ -81,40 +78,3 @@ def _embedding_edge_has_semantic_support(ctx, edge: dict, parent: str, child: st
     ct = set(tokenize(child))
     lexical_overlap = len(pt & ct) / max(1, len(pt | ct))
     return lexical_overlap >= 0.20 and similarity >= 0.56
-
-
-def build_backbone_candidate_edges(ctx) -> list[dict]:
-    out: list[dict] = [dict(edge) for edge in getattr(ctx, "backbone_edges", ())]
-    metadata = getattr(ctx, "concept_metadata", {})
-    primary = getattr(ctx, "primary_family_by_concept", {})
-    family_roots = getattr(ctx, "family_roots", {})
-    for child, family in primary.items():
-        if not family:
-            continue
-        parent = family_roots.get(family)
-        if not parent or parent == child or parent not in ctx.concept_map or child not in ctx.concept_map:
-            continue
-        child_meta = metadata.get(child)
-        if child_meta is None or child_meta.has_hard_flags:
-            continue
-        if len(child_meta.tokens) < 2 and child not in getattr(ctx, "backbone_roots", ()):
-            continue
-        score = 0.74
-        if child_meta.head == family:
-            score += 0.04
-        if family in child_meta.modifiers:
-            score += 0.03
-        out.append(
-            {
-                "hypernym": parent,
-                "hyponym": child,
-                "score": round(min(0.86, score), 4),
-                "evidence": {
-                    "method": "family_backbone",
-                    "family": family,
-                    "lexical_similarity": round(1.0 / max(1, len(set(child_meta.tokens))), 4),
-                    "similarity": round(min(0.86, score), 4),
-                },
-            }
-        )
-    return out

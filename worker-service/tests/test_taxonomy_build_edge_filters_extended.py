@@ -66,27 +66,27 @@ def test_edge_rejection_reason_covers_main_and_recovery_paths(monkeypatch):
     }
 
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "for", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "hearst"}},
+        {"hypernym": "for", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "embedding_clustering"}},
         concept_doc_freq,
         0.5,
     ) == "invalid_parent_label"
 
     monkeypatch.setattr(edge_filters, "parent_validity_score", lambda label, _freq: 0.3 if label == "for energy" else 0.9)
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "for energy", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "hearst"}},
+        {"hypernym": "for energy", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "embedding_clustering"}},
         concept_doc_freq,
         0.5,
     ) == "low_parent_validity"
     monkeypatch.setattr(edge_filters, "parent_validity_score", lambda _label, _freq: 0.9)
 
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "energy systems", "hyponym": "kw", "score": 0.9, "evidence": {"method": "hearst"}},
+        {"hypernym": "energy systems", "hyponym": "kw", "score": 0.9, "evidence": {"method": "embedding_clustering"}},
         concept_doc_freq,
         0.5,
     ) == "low_quality_label"
 
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "attention", "hyponym": "full attention", "score": 0.9, "evidence": {"method": "hearst"}},
+        {"hypernym": "attention", "hyponym": "full attention", "score": 0.9, "evidence": {"method": "embedding_clustering"}},
         {"attention": 8, "full attention": 3},
         0.5,
     ) == "low_quality_label"
@@ -101,17 +101,6 @@ def test_edge_rejection_reason_covers_main_and_recovery_paths(monkeypatch):
         {"training tasks": 4, "training": 9},
         0.5,
     ) == "generic_anchor_child"
-
-    assert edge_filters.edge_rejection_reason(
-        {
-            "hypernym": "model",
-            "hyponym": "language model",
-            "score": 0.74,
-            "evidence": {"method": "hearst_trigger_fallback", "semantic_similarity": 0.62, "lexical_similarity": 0.5},
-        },
-        {"model": 12, "language model": 7},
-        0.6,
-    ) is None
 
     assert edge_filters.edge_rejection_reason(
         {
@@ -130,7 +119,7 @@ def test_edge_rejection_reason_covers_main_and_recovery_paths(monkeypatch):
             "hypernym": "model",
             "hyponym": "decoder model",
             "score": 0.76,
-            "evidence": {"method": "lexical_specialization", "similarity": 0.76, "semantic_similarity": 0.76, "lexical_similarity": 0.5},
+            "evidence": {"method": "embedding_clustering", "similarity": 0.76, "semantic_similarity": 0.76, "lexical_similarity": 0.5},
         },
         {"model": 12, "decoder model": 7},
         0.64,
@@ -207,13 +196,13 @@ def test_edge_rejection_reason_covers_main_and_recovery_paths(monkeypatch):
     ) is None
 
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "single", "hyponym": "other", "score": 0.65, "evidence": {"method": "hearst"}},
+        {"hypernym": "single", "hyponym": "other", "score": 0.65, "evidence": {"method": "embedding_clustering"}},
         concept_doc_freq,
         0.5,
     ) == "single_to_single"
 
     assert edge_filters.edge_rejection_reason(
-        {"hypernym": "word word word word", "hyponym": "x", "score": 0.8, "evidence": {"method": "hearst"}},
+        {"hypernym": "word word word word", "hyponym": "x", "score": 0.8, "evidence": {"method": "embedding_clustering"}},
         concept_doc_freq,
         0.5,
     ) == "parent_too_long"
@@ -223,7 +212,7 @@ def test_edge_rejection_reason_covers_main_and_recovery_paths(monkeypatch):
             "hypernym": "energy systems",
             "hyponym": "battery storage",
             "score": 0.7,
-            "evidence": {"method": "hearst", "semantic_similarity": 0.20, "similarity": 0.0},
+            "evidence": {"method": "embedding_clustering", "semantic_similarity": 0.20, "similarity": 0.0},
         },
         concept_doc_freq,
         0.5,

@@ -1,20 +1,7 @@
 """
-Unit tests for taxonomy builder — Hearst patterns, cycle removal.
+Unit tests for taxonomy builder — cycle removal, redundant edges, depth.
 """
-from app.pipeline.taxonomy_quality import limit_depth, remove_cycles
-from app.pipeline.taxonomy_text import split_enumeration
-
-
-class TestSplitEnumeration:
-    def test_comma_and(self):
-        result = split_enumeration("cats, dogs and fish")
-        assert "cats" in result
-        assert "dogs" in result
-        assert "fish" in result
-
-    def test_simple(self):
-        result = split_enumeration("alpha")
-        assert result == ["alpha"]
+from app.pipeline.taxonomy_quality import drop_redundant_edges, limit_depth, remove_cycles
 
 
 class TestRemoveCycles:
@@ -35,6 +22,23 @@ class TestRemoveCycles:
         result = remove_cycles(edges)
         # Should remove one edge to break cycle
         assert len(result) < 3
+
+
+class TestDropRedundantEdges:
+    CHAIN = [
+        {"hypernym": "animal", "hyponym": "mammal", "score": 0.8},
+        {"hypernym": "mammal", "hyponym": "cat", "score": 0.8},
+    ]
+
+    def test_shortcut_past_a_closer_class_is_dropped(self):
+        shortcut = {"hypernym": "animal", "hyponym": "cat", "score": 0.7}
+
+        assert drop_redundant_edges([shortcut, *self.CHAIN]) == self.CHAIN
+
+    def test_better_supported_shortcut_stays(self):
+        shortcut = {"hypernym": "animal", "hyponym": "cat", "score": 0.9}
+
+        assert drop_redundant_edges([shortcut, *self.CHAIN]) == [shortcut, *self.CHAIN]
 
 
 class TestLimitDepth:

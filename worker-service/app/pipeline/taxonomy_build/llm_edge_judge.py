@@ -137,7 +137,7 @@ def _looks_like_strong_taxonomic_edge(
             and final_score >= max(min_score - 0.02, 0.58)
             and max(semantic, lexical) >= 0.50
         )
-    if method in {"hearst", "hearst_trigger_fallback"}:
+    if method == "hearst":
         return (
             parent_validity >= 0.55
             and final_score >= max(min_score + 0.04, 0.62)
@@ -198,9 +198,7 @@ def should_judge_candidate(
     method = str(features.get("method") or "").lower()
     parent = str(edge.get("hypernym", "") or "")
     child = str(edge.get("hyponym", "") or "")
-    if method in {"family_backbone", "backbone_root"}:
-        return False
-    if method in {"lexical_specialization", "domain_head_parent", "family_backbone", "backbone_root"} and lexical_specialization(parent, child):
+    if method == "lexical_specialization" and lexical_specialization(parent, child):
         return False
     if _looks_like_strong_taxonomic_edge(edge, features, final_score, min_score, rejection_reason):
         return False
@@ -249,6 +247,8 @@ def _evidence_snippets(ctx: Any, edge: dict, top_k: int) -> list[str]:
     for item in evidence_items:
         if not isinstance(item, dict):
             continue
+        if item.get("snippet"):
+            snippets.append(str(item["snippet"]))
         for snippet in item.get("retrieval_snippets") or []:
             if isinstance(snippet, dict) and snippet.get("snippet"):
                 snippets.append(str(snippet["snippet"]).strip())

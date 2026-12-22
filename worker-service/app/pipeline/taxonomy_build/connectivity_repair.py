@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
 
 from app.pipeline.taxonomy_build.edge_filters import parent_validity_score
 from app.pipeline.taxonomy_build.graph_metrics import (
     components_with_nodes,
-    dedupe_pairs,
     edge_key,
     largest_component_ratio_from_pairs,
 )
@@ -15,129 +13,6 @@ from app.pipeline.taxonomy_build.pair_ops import edge_rank_score
 from app.pipeline.taxonomy_text import is_low_quality_label
 
 TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
-
-
-def trim_hub_edges(
-    pairs: list[dict],
-    concept_doc_freq: dict[str, int],
-    max_outdegree: int,
-    protected_edge_keys: set[tuple[str, str]] | None = None,
-) -> tuple[list[dict], int, int]:
-    if not pairs:
-        return [], 0, 0
-    if protected_edge_keys is None:
-        protected_edge_keys = set()
-    if max_outdegree <= 0:
-        return pairs, 0, 0
-
-    by_parent: dict[str, list[dict]] = defaultdict(list)
-    degree: dict[str, int] = defaultdict(int)
-    outdegree: dict[str, int] = defaultdict(int)
-    node_set: set[str] = set()
-    for e in pairs:
-        by_parent[e["hypernym"]].append(e)
-        degree[e["hypernym"]] += 1
-        degree[e["hyponym"]] += 1
-        outdegree[e["hypernym"]] += 1
-        node_set.add(e["hypernym"])
-        node_set.add(e["hyponym"])
-
-    kept = list(pairs)
-    removed = 0
-    reattached = 0
-    remove_keys: set[tuple[str, str]] = set()
-    add_edges: list[dict] = []
-    existing_keys = {edge_key(e) for e in pairs}
-
-    def _lex(a: str, b: str) -> float:
-        at = set(TOKEN_RE.findall(a.lower()))
-        bt = set(TOKEN_RE.findall(b.lower()))
-        if not at or not bt:
-            return 0.0
-        return len(at & bt) / max(1, len(at | bt))
-
-    def _find_alternative_parent(child: str, old_parent: str) -> dict | None:
-        candidates = sorted(
-            (n for n in node_set if n not in {child, old_parent}),
-            key=lambda n: (
-                parent_validity_score(n, concept_doc_freq),
-                -outdegree.get(n, 0),
-                _lex(n, child),
-                concept_doc_freq.get(n, 0),
-            ),
-            reverse=True,
-        )
-        for parent in candidates:
-            if outdegree.get(parent, 0) >= max_outdegree:
-                continue
-            key = (parent, child)
-            if key in existing_keys or key in remove_keys:
-                continue
-            if parent_validity_score(parent, concept_doc_freq) < 0.42:
-                continue
-            pt = TOKEN_RE.findall(parent.lower())
-            ct = TOKEN_RE.findall(child.lower())
-            if len(pt) == 1 and len(ct) == 1:
-                continue
-            score = max(0.62, min(0.84, 0.62 + (0.20 * _lex(parent, child))))
-            return {
-                "hypernym": parent,
-                "hyponym": child,
-                "score": round(score, 4),
-                "evidence": {
-                    "method": "hubness_rebalance_reattach",
-                    "old_parent": old_parent,
-                    "lexical_similarity": round(_lex(parent, child), 4),
-                },
-            }
-        return None
-
-    for parent, edges in by_parent.items():
-        if len(edges) <= max_outdegree:
-            continue
-        ranked_asc = sorted(edges, key=lambda e: edge_rank_score(e, concept_doc_freq))
-        to_remove = len(edges) - max_outdegree
-        for e in ranked_asc:
-            if to_remove <= 0:
-                break
-            k = edge_key(e)
-            if k in protected_edge_keys:
-                continue
-            child = e["hyponym"]
-            if degree.get(child, 0) <= 1:
-                alt = _find_alternative_parent(child, parent)
-                if not alt:
-                    continue
-                add_edges.append(alt)
-                alt_parent = alt["hypernym"]
-                alt_key = edge_key(alt)
-                existing_keys.add(alt_key)
-                outdegree[alt_parent] += 1
-                degree[alt_parent] += 1
-                degree[child] += 1
-                node_set.add(alt_parent)
-                reattached += 1
-            if degree.get(parent, 0) <= 1:
-                continue
-            if k in remove_keys:
-                continue
-            remove_keys.add(k)
-            degree[parent] = max(0, degree[parent] - 1)
-            degree[child] = max(0, degree[child] - 1)
-            outdegree[parent] = max(0, outdegree[parent] - 1)
-            removed += 1
-            to_remove -= 1
-
-    if not remove_keys:
-        if add_edges:
-            kept.extend(add_edges)
-            kept = dedupe_pairs(kept)
-        return kept, 0, reattached
-    kept = [e for e in kept if edge_key(e) not in remove_keys]
-    if add_edges:
-        kept.extend(add_edges)
-        kept = dedupe_pairs(kept)
-    return kept, removed, reattached
 
 
 def repair_connectivity(

@@ -17,6 +17,7 @@ def _query_all(result):
     query = MagicMock()
     query.filter.return_value = query
     query.join.return_value = query
+    query.order_by.return_value = query
     query.all.return_value = result
     return query
 
@@ -64,12 +65,10 @@ def test_build_evidence_index_limits_examples_per_concept():
 
 def test_load_build_context_assembles_all_runtime_inputs(monkeypatch):
     concept = SimpleNamespace(id=uuid.uuid4(), canonical="battery storage", score=0.8, collection_id="col-1")
-    document = SimpleNamespace(id=uuid.uuid4())
-    chunk = SimpleNamespace(document_id=document.id, lang="en")
+    chunk = SimpleNamespace(document_id=uuid.uuid4(), lang="en")
     session = MagicMock()
     session.query.side_effect = [
         _query_all([concept]),
-        _query_all([document]),
         _query_all([chunk]),
     ]
     fake_settings = SimpleNamespace(
@@ -83,7 +82,7 @@ def test_load_build_context_assembles_all_runtime_inputs(monkeypatch):
         method="hybrid",
     )
     monkeypatch.setattr(build_context, "load_build_settings", lambda params, concept_count: fake_settings)
-    monkeypatch.setattr(build_context, "compute_concept_doc_freq", lambda session, concepts: {"battery storage": 3})
+    monkeypatch.setattr(build_context, "_load_mentions", lambda session, concepts: ({"battery storage": 3}, {("a", "b"): 0.5}))
     monkeypatch.setattr(build_context, "_load_threshold_profile", lambda session, collection_id, profile_name: ("profile-1", {"min_edge_accept_score": 0.7}))
     monkeypatch.setattr(build_context, "load_hypernym_ranker", lambda model_path: {"model": "hypernym"})
     monkeypatch.setattr(build_context, "_load_edge_ranker", lambda model_path: {"model": "loaded"})
@@ -100,9 +99,28 @@ def test_load_build_context_assembles_all_runtime_inputs(monkeypatch):
     assert ctx.job_id == "job-1"
     assert ctx.concept_map["battery storage"] == concept
     assert ctx.concept_doc_freq["battery storage"] == 3
+    assert ctx.cooccurrence == {("a", "b"): 0.5}
     assert ctx.dominant_lang == "en"
     assert ctx.threshold_profile_id == "profile-1"
     assert ctx.ranker == {"model": "hypernym"}
     assert ctx.evidence_index["battery storage"][0]["snippet"] == "evidence"
     assert ctx.concept_metadata["battery storage"].head == "storage"
     assert "battery storage" in ctx.alias_groups["battery storage"]
+
+
+def test_load_mentions_counts_documents_and_shared_chunks():
+    energy, storage, unused = (SimpleNamespace(id=uuid.uuid4(), canonical=label) for label in ("energy", "storage", "grid"))
+    session = MagicMock()
+    session.query.return_value = _query_all(
+        [
+            (energy.id, "chunk-1", "doc-1"),
+            (storage.id, "chunk-1", "doc-1"),
+            (energy.id, "chunk-2", "doc-1"),
+            (energy.id, "chunk-3", "doc-2"),
+        ]
+    )
+
+    doc_freq, cooccurrence = build_context._load_mentions(session, [energy, storage, unused])
+
+    assert doc_freq == {"energy": 2, "storage": 1, "grid": 0}
+    assert cooccurrence["energy", "storage"] == 1.0

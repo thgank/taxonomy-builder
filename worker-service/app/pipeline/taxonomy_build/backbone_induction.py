@@ -30,34 +30,8 @@ def induce_backbone(
         )
     )
 
-    root_edges: list[dict] = []
-    root_set = set(roots)
-    for child, family in primary_family_by_concept.items():
-        if not family:
-            continue
-        child_meta = metadata.get(child)
-        if child_meta is None or child_meta.has_hard_flags or len(child_meta.tokens) < 2:
-            continue
-        parent = family_roots.get(family)
-        if not parent or parent == child or parent not in root_set:
-            continue
-        root_edges.append(
-            {
-                "hypernym": parent,
-                "hyponym": child,
-                "score": 0.78,
-                "evidence": {
-                    "method": "backbone_root",
-                    "family": family,
-                    "lexical_similarity": round(1.0 / max(1, len(set(child_meta.tokens))), 4),
-                    "similarity": 0.78,
-                },
-            }
-        )
-
     return BackbonePlan(
         roots=roots,
         family_roots=dict(family_roots),
         primary_family_by_concept=primary_family_by_concept,
-        root_edges=tuple(root_edges),
     )

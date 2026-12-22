@@ -9,10 +9,7 @@ from app.pipeline.taxonomy_build.assembly_constraints import (
     family_compatibility_score,
 )
 from app.pipeline.taxonomy_build.build_types import BuildContext, BuildState
-from app.pipeline.taxonomy_build.graph_assembly import (
-    assembly_utility,
-    select_backbone_seed_edges,
-)
+from app.pipeline.taxonomy_build.graph_assembly import assembly_utility
 from app.pipeline.taxonomy_build.edge_filters import parent_validity_score
 from app.pipeline.taxonomy_build.edge_scoring import edge_method
 from app.pipeline.taxonomy_build.graph_metrics import (
@@ -81,11 +78,11 @@ def _component_index(edges: list[dict], nodes: list[str]) -> tuple[dict[str, int
 
 def _method_adjustment(method: str) -> float:
     m = (method or "").lower()
-    if m in {"embedding_clustering", "hearst", "hearst_trigger_fallback"}:
+    if m in {"embedding_clustering", "hearst"}:
         return 0.03
     if m in {"component_bridge", "orphan_safe_link"}:
         return 0.01
-    if m in {"component_anchor_bridge", "connectivity_repair_fallback", "hubness_rebalance_reattach"}:
+    if m in {"component_anchor_bridge", "connectivity_repair_fallback"}:
         return -0.02
     return 0.0
 
@@ -485,15 +482,6 @@ def _select_edges(
     seed_keys = {edge_key(edge) for edge in seed_edges}
     for edge in seed_edges:
         add_edge(edge)
-    for edge in select_backbone_seed_edges(ctx, pool, seed_edges):
-        if edge_key(edge) in selected_keys:
-            continue
-        parent = edge["hypernym"]
-        child = edge["hyponym"]
-        if _would_create_cycle(adjacency, parent, child):
-            continue
-        add_edge(edge)
-        seed_keys.add(edge_key(edge))
 
     # Pass 1: quality-first with connectivity-aware utility.
     while len(selected) < max_edges:

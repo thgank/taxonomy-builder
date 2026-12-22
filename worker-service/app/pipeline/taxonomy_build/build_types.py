@@ -21,7 +21,6 @@ class BuildContext:
     concept_map: dict[str, Concept]
     concept_doc_freq: dict[str, int]
     concept_scores: dict[str, float]
-    chunks: list[DocumentChunk]
     lang_groups: dict[str, list[DocumentChunk]]
     lang_counts: dict[str, int]
     dominant_lang: str
@@ -38,7 +37,7 @@ class BuildContext:
     family_roots: dict[str, str | None]
     backbone_roots: tuple[str, ...]
     primary_family_by_concept: dict[str, str | None]
-    backbone_edges: tuple[dict, ...]
+    cooccurrence: dict[tuple[str, str], float]
 
 
 @dataclass
