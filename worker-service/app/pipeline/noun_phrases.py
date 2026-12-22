@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any, NamedTuple
 
 from app.pipeline.term_extraction_constants import NAMING_MODIFIERS, RELATION_NOUNS, STOPWORDS, WEAK_MODIFIERS
@@ -21,10 +21,11 @@ _PLURAL_ACRONYM_RE = re.compile(r"[A-Z][A-Z0-9]+s")
 _VERB_CONTEXT = {"AUX", "PRON", "NOUN", "PROPN", "PART", "ADV"}
 # Endings that Kazakh nouns add one after another: plural, possessive, case, and "-ғы" of adjectives.
 _KAZAKH_CASE = r"(?:[ндт]?[ыі]ң|[ндт][ыі]|н|[ғгқк][ае]|н[ае]|н?[дт][ае]|[дтн][ае]н|[мбп]ен)?(?:[ғг][ыі])?"
-_KAZAKH_ENDINGS_RE = re.compile(rf"(?:[лдт][ае]р)?(?:с?[ыі])?{_KAZAKH_CASE}")
+_KAZAKH_ENDINGS_RE = re.compile(rf"((?:[лдт][ае]р)?(?:с?[ыі])?){_KAZAKH_CASE}")
 KAZAKH_PLURAL_RE = re.compile(rf"\w{{2,}}[лдт][ае]р(?:[ыі])?{_KAZAKH_CASE}")
 # Participles and finite verbs. Loan words such as "эстроген" are not among them.
 _KAZAKH_VERB_RE = re.compile(r"\w{3,}(?:[ғқ]ан|(?<![оаи])[гк]ен|[аей]т[ыі]н|[ае]д[ыі]|[мбп][ае]йд[ыі])")
+_KAZAKH_SOFTENED = {"ғ": "қ", "г": "к", "б": "п"}  # "шаруашылық" + "ы" = "шаруашылығы"
 
 
 class Token(NamedTuple):
@@ -41,8 +42,7 @@ class Token(NamedTuple):
 class Name(NamedTuple):
     key: tuple[str, ...]  # lemmas, hyphens dropped: "Few-shot prompts" -> ("few", "shot", "prompt")
     text: str  # as written
-    # Closeness to the dictionary form: 2 singular (nominative in Russian), 1 nominative plural, 0 other.
-    # Without tags the shortest form is the closest: minus the length of the last word.
+    # Closeness to the dictionary form: 2 singular (nominative in Russian and Kazakh), 1 nominative plural, 0 other
     rank: int
     start: int  # token span
     end: int
@@ -64,6 +64,7 @@ class Usage(NamedTuple):
     names: frozenset[str] = frozenset()  # words that are mostly proper names: "windows", "nations"
     fixed: frozenset[tuple[str, ...]] = frozenset()  # ("large", "language", "model"): "large" is a part of the name
     bare: frozenset[str] = frozenset()  # untagged words that are frequent and never take an ending
+    lemmas: dict[str, str] = {}  # lemmas that the tagger got wrong: "кометы" -> "комета"
 
 
 # -- Tokens ---------------------------------------------------------------------------------------
@@ -103,8 +104,33 @@ def is_name_list(tokens: list[Token]) -> bool:
     return 2 * words.count("PROPN") > len(words)
 
 
-def word_usage(parsed: Iterable[list[Token]], lang: str, fuzz_threshold: int = 85) -> Usage:
-    """`fuzz_threshold` is how close (percent) an untagged word must be to a shorter one to count as its form."""
+def kazakh_bases(word: str) -> Iterator[str]:
+    """What a Kazakh word may be without its endings, the longest first."""
+    for size in range(len(word) - 1, 1, -1):
+        if _KAZAKH_ENDINGS_RE.fullmatch(word, size):
+            last = word[size - 1]
+            yield word[:size] + last  # "металл" + "дар" = "металдар"
+            yield word[:size]
+            if last in _KAZAKH_SOFTENED:
+                yield word[: size - 1] + _KAZAKH_SOFTENED[last]
+
+
+def kazakh_nominative(word: str, base: str) -> str:
+    """The word without its case ending: "аудандарына" (to its districts) -> "аудандары" (its districts)."""
+    size = next((n for n in (len(base), len(base) - 1) if _KAZAKH_ENDINGS_RE.fullmatch(word, n)), None)
+    return word if size is None else word[: _KAZAKH_ENDINGS_RE.fullmatch(word, size).end(1)]
+
+
+def word_usage(
+    parsed: Iterable[list[Token]],
+    lang: str,
+    fuzz_threshold: int = 85,
+    dictionary_form: Callable[[str], str | None] = lambda word: None,
+) -> Usage:
+    """`fuzz_threshold` is how close (percent) an untagged word must be to a shorter one to count as its form.
+
+    `dictionary_form` finds the lemma of a word in a dictionary.
+    """
     gerunds: dict[tuple[str, str], Counter] = defaultdict(Counter)
     nouns: dict[str, Counter] = defaultdict(Counter)
     untagged: Counter = Counter()
@@ -131,7 +157,16 @@ def word_usage(parsed: Iterable[list[Token]], lang: str, fuzz_threshold: int = 8
         del seen[None]
         if seen:
             common[word] = seen.most_common(1)[0][0]
+    lemmas = {}
+    if lang == "ru":  # the tagger may leave a plural or an oblique case as it is
+        for word in nouns:
+            tagged = common.get(word, word)
+            if (lemma := dictionary_form(word)) and dictionary_form(tagged) != tagged:
+                common[word] = lemmas[word] = lemma
     for word in untagged:
+        if lemma := dictionary_form(word):
+            common[word] = lemma
+            continue
         size = len(word)
         if lang == "kk":
             bases = (word[:n] for n in range(3, size) if _KAZAKH_ENDINGS_RE.fullmatch(word, n))
@@ -139,13 +174,16 @@ def word_usage(parsed: Iterable[list[Token]], lang: str, fuzz_threshold: int = 8
             bases = (word[:n] for n in range(4, size) if 200 * n >= fuzz_threshold * (size + n))
         common[word] = next((base for base in bases if base in untagged), word)  # the shortest: "энергиясының" -> "энергия"
     forms = Counter(common[word] for word in untagged)
-    bare = frozenset(word for word, count in untagged.items() if count >= 5 and forms[common[word]] == 1)
+    bare = frozenset(
+        word for word, count in untagged.items() if count >= 5 and forms[common[word]] == 1 and not dictionary_form(word)
+    )
     return Usage(
         gerunds=frozenset(pair for pair, seen in gerunds.items() if seen[True] > seen[False]),
         common=common,
         names=names,
         fixed=frozenset(name for name, count in named.items() if count >= 5 and count >= 0.2 * pairs[name[1:]]),
         bare=bare,
+        lemmas=lemmas,
     )
 
 
@@ -240,6 +278,8 @@ def _lemma(token: Token, usage: Usage) -> str:
     low = token.text.lower()
     if not token.pos:
         return usage.common.get(low, low)
+    if low in usage.lemmas:
+        return usage.lemmas[low]
     if token.pos == "VERB":
         return low
     if _PLURAL_ACRONYM_RE.fullmatch(token.text):
@@ -298,6 +338,14 @@ def _russian_phrase(tokens: list[Token], words: list[tuple[int, int]], usage: Us
     return Phrase(words[0][0], words[-1][1], named[0], tuple(named[1:]), plural)
 
 
+def _plain_rank(word: str, lang: str, usage: Usage, words: int) -> int:
+    """How close the last word of a name is to its dictionary form, see Name.rank."""
+    base = usage.common.get(word, word)
+    if words > 1 and lang == "kk" and kazakh_nominative(word, base) == word:  # "күн жүйесі" keeps its possessive
+        return 1 if KAZAKH_PLURAL_RE.fullmatch(word) else 2
+    return 2 if word == base else 0
+
+
 def _plain_phrases(tokens: list[Token], words: list[tuple[int, int]], lang: str, usage: Usage) -> list[Phrase]:
     """No tags: runs of words between stopwords and punctuation, any word may be a head.
 
@@ -309,9 +357,10 @@ def _plain_phrases(tokens: list[Token], words: list[tuple[int, int]], lang: str,
     def close() -> None:
         named = []
         for end in range(len(run), 0, -1):
-            last = tokens[run[end - 1][1] - 1].text
-            if lang != "kk" or last.lower() not in usage.bare:
-                named.append(tuple(_name(tokens, run[i:end], -len(last), usage) for i in range(max(0, end - 3), end)))
+            last = tokens[run[end - 1][1] - 1].text.lower()
+            if lang != "kk" or last not in usage.bare:
+                starts = range(max(0, end - 3), end)
+                named.append(tuple(_name(tokens, run[i:end], _plain_rank(last, lang, usage, end - i), usage) for i in starts))
         if named:
             out.append(Phrase(run[0][0], run[-1][1], named[0], tuple(named[1:]), False))
         run.clear()
@@ -319,6 +368,9 @@ def _plain_phrases(tokens: list[Token], words: list[tuple[int, int]], lang: str,
     for a, b in words:
         text = "".join(t.text for t in tokens[a:b]).lower()
         known = text in _BOUNDARIES or usage.common.get(text) in _BOUNDARIES
+        if run and text.startswith("бол") and tokens[run[-1][0]].text.lower() == "пайда":  # not "profit" but "arose"
+            run.pop()
+            known = True
         if known or len(text) < 3 or not text[0].isalpha() or _KAZAKH_VERB_RE.fullmatch(text):
             close()
         else:

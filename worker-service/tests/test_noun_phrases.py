@@ -130,6 +130,14 @@ def test_kazakh_endings_verbs_and_adjectives():
     assert found[2] == []
 
 
+def test_kazakh_verb_to_arise_is_not_a_profit():
+    _, found = _plain(["Аурудан пайда болады.", "Жаңа тау пайда болу", "Кәсіпорын пайдасы"], "kk")
+
+    words = [name.text for phrases in found for phrase in phrases for names in (phrase.names, *phrase.inner) for name in names]
+    assert "пайда" not in words and "болу" not in words
+    assert {"Аурудан", "тау", "пайдасы"} <= set(words)
+
+
 def test_author_lists_are_recognised():
     assert is_name_list(tagged("John/P Smith/P , Mary/P Jones/P , University/P of Oslo/P"))
     assert not is_name_list(tagged("Smith/P builds/V robots/Np"))

@@ -147,13 +147,13 @@ def _edges(session):
 
 
 STATED = {
-    ("vehicles", "electric cars"),
-    ("vehicles", "cargo trucks"),
-    ("vehicles", "motorcycles"),
+    ("vehicle", "electric cars"),
+    ("vehicle", "cargo trucks"),
+    ("vehicle", "motorcycle"),
     ("renewable sources", "solar panels"),
     ("renewable sources", "wind turbines"),
-    ("sports", "tennis"),
-    ("sports", "football"),
+    ("sport", "tennis"),
+    ("sport", "football"),
 }
 
 
@@ -241,8 +241,8 @@ def test_language_model_judges_relations_by_their_sentence(pipeline, language_mo
     session = pipeline(llm_edge_judge_enabled=True, llm_min_risk_score=0)
     edges = _edges(session)
 
-    assert STATED - set(edges) == {("sports", "football")}
-    assert edges["sports", "tennis"].evidence[0]["llm"]["decision"] == "accept"
+    assert STATED - set(edges) == {("sport", "football")}
+    assert edges["sport", "tennis"].evidence[0]["llm"]["decision"] == "accept"
     assert any("Sports such as tennis and football are popular." in prompt for prompt in language_model)
 
 

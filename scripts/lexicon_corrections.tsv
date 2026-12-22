@@ -1,0 +1,347 @@
+# Senses of everyday words that WordNet puts under a class that readers do not expect.
+# lexicographer file | first name of the sense: beginning of its definition | file of the new class | new class | alone
+# Files and names are those of WordNet, before any correction. What is below a sense in the same file moves with it,
+# except for "alone". A class of file 3 (the most general ones) is found under any number, the category wanted.
+3|space|15|location
+4|admission|4|action
+4|adventure|4|activity
+4|apprehension|4|capture: the act of taking
+4|approach: ideas or actions intended|9|method
+4|care: activity involved in maintaining|4|work
+4|care: the work of providing|4|activity
+4|career: the general progression of|4|occupation
+4|commercial enterprise|4|activity
+4|conformity|4|behavior
+4|count|4|measurement
+4|display|6|artifact
+4|due process|9|principle: a basic generalization that|alone
+4|duty: the social force that|26|obligation
+4|execution: putting a condemned person|4|punishment
+4|execution: the act of accomplishing|4|performance: the act of performing;
+4|exercise: the activity of exerting|4|activity
+4|farming: the practice of cultivating|4|production: the creation of value
+4|giving: the act of giving|4|action
+4|grasping|4|motion
+4|hit: (baseball) when a batter|4|stroke: (sports) the act of
+4|installation|4|placement
+4|judgment: (law) the determination by|4|decision
+4|killing|4|action
+4|lesson: a unit of instruction;|4|education
+4|liberation: the act of liberating|4|action
+4|management|4|control
+4|market|14|system
+4|motion: a change of position|4|action
+4|motion: the act of changing|4|action
+4|move: the act of deciding|4|action
+4|movement|4|action
+4|nomination|4|choice
+4|output|23|measure
+4|payment|4|transaction
+4|possession: the act of having|26|state
+4|presentation: a show or display;|4|activity
+4|privation|4|action
+4|proceeding|4|procedure
+4|recording|4|creation
+4|registration|4|procedure
+4|retention|4|action
+4|risk|26|danger
+4|services|4|work
+4|technology|9|cognition
+4|test: the act of testing|4|examination
+4|throne|26|status
+4|visit: the act of going to see some person or|4|trip
+4|wrestle|4|fight
+5|giant panda|5|bear
+5|livestock|5|domestic animal
+5|virus|17|infectious agent
+5|world|14|population
+6|academy|14|institution
+6|architecture|6|creation
+6|area|6|artifact
+6|art: the products of human creativity|4|creation|alone
+6|assembly: a group of machine|6|component
+6|ceramic|6|artifact
+6|commodity|27|raw material|alone
+6|conduit|6|artifact
+6|drug|27|substance: material of a particular
+6|emblem|10|symbol
+6|floor: a structure consisting of|6|artifact
+6|fraction|24|part
+6|layer: single thickness of usually|24|part: something determined|alone
+6|line: a commercial organization serving|14|company
+6|missile|6|weapon
+6|movable barrier|6|structure
+6|part: something less than|24|part: something determined|alone
+6|projectile|6|artifact
+6|recording: a storage device on|6|creation
+6|religious residence|6|dwelling
+6|side|24|part
+6|sum|23|measure
+6|surface: the outer boundary of an artifact|24|part: something determined|alone
+6|system: instrumentality that combines|14|group|alone
+6|technology|6|equipment
+6|turbine|6|motor
+6|vaccine|6|medicine: (medicine) something that treats
+6|window: a framework of wood|6|structure
+6|workplace|15|site
+6|yard: the enclosed land around|15|area
+7|birthmark|8|entity
+7|blemish|26|imperfection
+7|concentration: the spatial property of|7|attribute
+7|density|7|property
+7|distance: the property created by the space|7|magnitude
+7|marking|25|shape
+7|oneness|7|quality
+7|resource|21|assets
+7|right: an abstract idea of that which is due|9|concept
+7|sound: the particular auditory effect|19|physical phenomenon
+8|body substance: the substance of the body|27|substance
+8|bone|8|structure
+8|hairdo|25|shape
+8|hormone|27|organic compound
+8|mouth: the opening through which|8|orifice
+8|nerve: any bundle of nerve fibers|8|neural structure
+8|nose|8|sense organ
+8|organelle: a specialized part of a cell|8|body part
+8|skin: a natural protective|8|body covering
+8|skull|8|skeletal structure
+8|spleen: a large dark-red oval organ|8|internal organ
+8|tooth: hard bonelike structures|8|structure: a particular complex anatomical part
+9|ability|7|quality
+9|algorithm|9|method
+9|appraisal|9|judgment
+9|axis|25|line
+9|category|14|class: a collection of things
+9|component: an abstract part|24|part: something determined
+9|concern: something that interests you|9|topic
+9|configuration|7|form: a particular mode in
+9|drift: a general tendency to|7|tendency
+9|experience: the accumulation of knowledge|9|cognition
+9|explanation|9|idea
+9|generalization: reasoning from detailed facts|9|reasoning
+9|heart|9|mind
+9|hero|18|fictional character
+9|inquiry|4|investigation
+9|life|26|being
+9|mark|10|symbol
+9|method|9|cognition
+9|music: any agreeable (pleasing and|19|sound
+9|object: the focus of cognitions|3|entity|alone
+9|part: one of the portions|24|relation
+9|point: a geometric element that|15|position
+9|possibility: a future prospect or|26|potential
+9|principle: a basic truth or|9|idea
+9|program|9|plan
+9|property|7|attribute
+9|quantity|23|measure
+9|requirement|10|statement
+9|rule: a principle or condition|9|principle: a basic truth or
+9|symbol|10|communication
+9|vogue|7|manner
+9|way: doing as one pleases|26|freedom
+9|whole|3|entity|alone
+10|agreement: the statement (oral or|10|communication
+10|alphabet: a character set|10|orthography
+10|book: a written work or|10|publication
+10|cause|16|rational motive
+10|citation: a short note recognizing|10|reference
+10|code: (computer science) the symbolic|10|communication
+10|coding system|10|communication
+10|condition: an assumption on which|10|statement
+10|contract: a binding agreement between|10|agreement
+10|course of study|9|plan
+10|decree|10|legal document
+10|dialogue: the lines spoken|10|communication
+10|dramaturgy|4|art
+10|edition: the form in which|10|publication
+10|examination|4|evaluation
+10|file|14|data
+10|impression|14|set
+10|index: a number or ratio|23|number
+10|information: a message received and|10|communication
+10|interview|10|questioning
+10|issue|10|publication
+10|link|10|communication
+10|list|10|text
+10|mail: the system whereby messages|14|system
+10|name calling|10|abuse
+10|narrative|10|communication
+10|neural network|9|model
+10|nonfiction|10|writing
+10|page|10|communication
+10|performance|4|entertainment
+10|plot: the story that is|10|narrative
+10|premise|10|proposition
+10|reception: the manner in which|4|reaction
+10|record: anything (such as a|10|communication
+10|session|4|meeting
+10|sheet|6|sheet
+10|software: (computer science) written programs|6|product
+10|standard|9|principle: a basic truth or
+10|symbol|10|communication
+10|translation: a written communication in|10|text
+11|amplitude|7|magnitude
+11|birth|11|beginning
+11|cause|11|happening
+11|current: a steady flow of a fluid|19|natural phenomenon
+11|death|11|ending
+11|factor: anything that contributes causally|26|circumstance
+11|result|19|consequence
+11|sound|19|physical phenomenon
+11|wave: one of a series|19|phenomenon
+14|church: one of the groups|14|denomination
+14|community: a group of people living|14|social group
+14|court: an assembly (including one|14|institution
+14|data|10|communication
+14|elite|14|class: people having the same
+14|empire: a group of countries|14|polity
+14|family: a social unit living|14|social group
+14|family: people descended from a|14|kin
+14|following|14|people
+14|forest: the trees and other plants|17|land
+14|foundation|14|institution
+14|galaxy: (astronomy) a collection of|17|extraterrestrial object
+14|genealogy|14|series
+14|government|14|organization
+14|industry|14|sector
+14|jury: a committee appointed to|14|body
+14|law: the collection of rules imposed|9|rule: a principle or condition
+14|military personnel|14|body
+14|municipality|14|community: a group of people
+14|pair: two people considered as|14|social group
+14|political system|14|system
+14|rear|24|part
+14|sector|14|group
+14|sex|7|trait
+14|side: one of two or|14|social group
+14|staff: personnel who assist their|14|body
+14|state: a politically organized body|14|political unit
+14|village: a community of people smaller than a town|15|settlement
+14|work force|14|body
+14|world|14|people
+15|atmosphere|17|natural object
+15|campus|15|site
+15|country: the territory occupied by|15|geographical area
+15|direction|15|line
+15|landscape|15|area
+15|layer: a relatively thin sheetlike|24|part: something determined|alone
+15|scenery|7|appearance
+15|spring|17|geological formation
+15|stratum: one of several parallel|24|part: something determined|alone
+15|tendency|22|development
+15|zone: a locally circumscribed place|15|area
+17|agent: an active and efficient cause|3|causal agent|alone
+17|finding|3|entity|alone
+17|land: material in the top|27|material
+17|lowland|17|land
+17|mouth: the point where a|15|geographic point
+17|nature|3|entity|alone
+17|necessity|3|entity|alone
+17|part: a portion of a natural object|24|part: something determined|alone
+17|rapid|17|body of water
+17|sediment|27|material
+17|sky|15|region: the extended spatial location
+17|variable: something that is likely to vary|9|concept
+17|wall: anything that suggests a|6|barrier
+17|wetland|15|tract
+18|adviser|18|expert
+18|alum|18|person
+18|aristocrat|18|person
+18|associate: a person who joins|18|person
+18|astronomer|18|scientist
+18|builder: someone who contracts for|18|maker
+18|businessperson|18|person
+18|champion: someone who has won|18|winner
+18|chancellor: the person who is|18|politician: a leader engaged in
+18|criminal|18|wrongdoer
+18|empress|18|female aristocrat
+18|english|14|people
+18|farmer: a person who operates|18|worker
+18|film maker|18|creator
+18|grandchild|18|descendant
+18|hero: a person distinguished by|18|person
+18|hunter: someone who hunts game|18|person
+18|mentor|18|adviser
+18|military personnel|18|person
+18|minister: a person appointed to|18|administrator: someone who manages a
+18|monster: an imaginary creature|18|spiritual being
+18|mother-in-law|18|kinswoman
+18|mythical being|18|spiritual being
+18|official: a worker who holds|18|worker
+18|organizer: a person who brings|18|person
+18|parent|18|relative
+18|peasant: one of a (chiefly|18|farmer
+18|prime minister|18|politician: a leader engaged in
+18|prisoner|18|person
+18|reader: a person who enjoys|18|person
+18|reformer|18|advocate
+18|representative: a person who represents|18|person
+18|russian|18|inhabitant
+18|saint: a person who has died|18|religious person
+18|semite|18|person
+18|socialist|18|advocate
+18|successor: a person who follows|18|person
+18|successor: a person who inherits|18|recipient
+18|supporter|18|follower
+18|tatar: a member of the Turkic-speaking|18|turki
+18|turki|18|person
+18|veteran: a person who has|18|person
+19|amperage|7|physical property
+19|capacitance|7|physical property
+19|charge: the quantity of unbalanced|7|physical property
+19|conductance|7|physical property
+19|electric potential|7|physical property
+19|electric resistance|7|physical property
+19|light|19|electromagnetic radiation
+19|power|28|rate
+19|pressure: the force applied|7|physical property
+19|reactance|7|physical property
+19|signal: an electric quantity|10|communication
+19|snowflake: a crystal of snow|27|crystal
+19|voltage|7|physical property
+20|crop: a cultivated plant|20|plant
+20|crop: the yield from plants|23|output
+20|plant part|8|entity
+20|seed: a mature fertilized plant|20|reproductive structure
+21|outgo|21|possession
+21|precious metal: any of the less common and valuable metals|27|metallic element
+21|reserve|21|resource
+21|share: any of the equal|21|security: property that your creditor
+22|demand|23|measure
+23|drop: a small indefinite quantity|27|liquid
+23|limit: the greatest amount of|23|measure
+23|population|23|number
+24|first|23|ordinal number
+24|fourth|23|ordinal number
+24|norm|9|criterion
+24|remainder: something left after other parts|23|measure
+24|scale: an ordered reference standard;|23|measure
+24|scale: relative magnitude|7|magnitude
+24|second|23|ordinal number
+25|angle|25|figure
+25|drop: a shape that is spherical and small|27|liquid
+25|space|15|region: the extended spatial location
+26|absence: the state of being|26|state
+26|anticyclone|19|atmospheric phenomenon
+26|confinement|26|condition
+26|cyclone|19|atmospheric phenomenon
+26|degree|23|measure
+26|dirt|27|substance
+26|disability|26|condition
+26|prolapse|26|disorder
+26|truth|7|attribute
+26|unfitness|26|physical condition
+26|wellbeing|26|condition
+27|atom: (physics and chemistry)|17|particle
+27|building material|27|material
+27|lipid|27|organic compound
+27|molecule: (physics and chemistry)|17|particle|alone
+27|oil|27|liquid: fluid matter having no
+27|petroleum|27|fossil fuel
+27|vapor|27|gas
+28|date: the specified day of|28|calendar day
+28|evening: the latter part of|28|time period
+28|point|28|time
+28|rate: a magnitude or frequency relative|23|measure
+28|speed: distance travelled per unit time|7|physical property
+28|time interval|28|time period
