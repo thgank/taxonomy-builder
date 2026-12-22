@@ -93,7 +93,7 @@ def test_consumer_on_message_handles_parse_fail_and_finalize_failures(monkeypatc
 
     session = MagicMock()
     monkeypatch.setattr(consumer, "get_session", lambda: session)
-    monkeypatch.setattr(consumer, "is_job_cancelled", lambda *_args: False)
+    monkeypatch.setattr(consumer, "job_status", lambda *_args: "RUNNING")
     monkeypatch.setattr(consumer, "_release_collection_lock", lambda *_args: (_ for _ in ()).throw(RuntimeError("release failed")))
     monkeypatch.setattr(consumer, "update_job_status", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(consumer, "add_job_event", lambda *_args, **_kwargs: None)

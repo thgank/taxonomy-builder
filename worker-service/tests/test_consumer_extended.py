@@ -2,6 +2,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from app import consumer
 
 
@@ -28,7 +30,7 @@ def test_on_message_success_routes_to_next_stage(monkeypatch):
     monkeypatch.setattr(consumer, "get_session", lambda: session)
     monkeypatch.setattr(consumer, "update_job_status", lambda session, job_id, status, **kwargs: updates.append((status, kwargs)))
     monkeypatch.setattr(consumer, "add_job_event", lambda session, job_id, level, message: events.append((level, message)))
-    monkeypatch.setattr(consumer, "is_job_cancelled", lambda session, job_id: False)
+    monkeypatch.setattr(consumer, "job_status", lambda session, job_id: "RUNNING")
 
     consumer._on_message(
         lambda session, msg: None,
@@ -55,7 +57,7 @@ def test_on_message_terminal_stage_marks_success(monkeypatch):
     monkeypatch.setattr(consumer, "get_session", lambda: session)
     monkeypatch.setattr(consumer, "update_job_status", lambda session, job_id, status, **kwargs: updates.append((status, kwargs)))
     monkeypatch.setattr(consumer, "add_job_event", lambda session, job_id, level, message: events.append((level, message)))
-    monkeypatch.setattr(consumer, "is_job_cancelled", lambda session, job_id: False)
+    monkeypatch.setattr(consumer, "job_status", lambda session, job_id: "RUNNING")
     monkeypatch.setattr(consumer, "_release_collection_lock", lambda session, job_id: released.append(job_id))
 
     consumer._on_message(
@@ -92,7 +94,7 @@ def test_on_message_terminal_ack_failure_does_not_flip_job_to_retrying(monkeypat
         "add_job_event",
         lambda session, job_id, level, message: events.append((level, message)),
     )
-    monkeypatch.setattr(consumer, "is_job_cancelled", lambda session, job_id: False)
+    monkeypatch.setattr(consumer, "job_status", lambda session, job_id: "RUNNING")
     monkeypatch.setattr(consumer, "_release_collection_lock", lambda session, job_id: released.append(job_id))
 
     consumer._on_message(
@@ -130,7 +132,7 @@ def test_on_message_non_terminal_ack_failure_after_publish_does_not_retry(monkey
         "add_job_event",
         lambda session, job_id, level, message: events.append((level, message)),
     )
-    monkeypatch.setattr(consumer, "is_job_cancelled", lambda session, job_id: False)
+    monkeypatch.setattr(consumer, "job_status", lambda session, job_id: "RUNNING")
 
     consumer._on_message(
         lambda session, msg: None,
@@ -147,13 +149,15 @@ def test_on_message_non_terminal_ack_failure_after_publish_does_not_retry(monkey
     assert not any("Worker error" in message for _level, message in events)
 
 
-def test_on_message_acknowledges_cancelled_job_without_rerouting(monkeypatch):
+@pytest.mark.parametrize("status", ["CANCELLED", "FAILED"])
+def test_on_message_acknowledges_stopped_job_without_rerouting(monkeypatch, status):
     session = MagicMock()
     channel = MagicMock()
     method = SimpleNamespace(delivery_tag=5, routing_key="import", exchange="taxonomy")
     properties = SimpleNamespace(headers={})
     updates = []
     events = []
+    released = []
     monkeypatch.setattr(consumer, "get_session", lambda: session)
     monkeypatch.setattr(
         consumer,
@@ -165,7 +169,8 @@ def test_on_message_acknowledges_cancelled_job_without_rerouting(monkeypatch):
         "add_job_event",
         lambda session, job_id, level, message: events.append((level, message)),
     )
-    monkeypatch.setattr(consumer, "is_job_cancelled", lambda session, job_id: True)
+    monkeypatch.setattr(consumer, "job_status", lambda session, job_id: status)
+    monkeypatch.setattr(consumer, "_release_collection_lock", lambda session, job_id: released.append(job_id))
 
     consumer._on_message(
         lambda session, msg: None,
@@ -175,8 +180,9 @@ def test_on_message_acknowledges_cancelled_job_without_rerouting(monkeypatch):
         json.dumps({"jobId": "job-5", "jobType": "FULL_PIPELINE"}).encode(),
     )
 
-    assert any(status == "RUNNING" for status, _ in updates)
-    assert any("already cancelled" in message for _, message in events)
+    assert [status for status, _ in updates] == ["RUNNING"]
+    assert events == [("INFO", f"Stage 'import' stopped: job already {status.lower()}")]
+    assert released == ["job-5"]
     channel.basic_publish.assert_not_called()
     channel.basic_ack.assert_called_once_with(delivery_tag=5)
 

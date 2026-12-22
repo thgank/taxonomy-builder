@@ -88,6 +88,10 @@ def update_taxonomy_status(
         session.commit()
 
 
-def is_job_cancelled(session: Session, job_id: str) -> bool:
+def job_status(session: Session, job_id: str) -> str | None:
     job = session.query(Job).filter(Job.id == job_id).first()
-    return job is not None and job.status == "CANCELLED"
+    return job.status if job else None
+
+
+def is_job_cancelled(session: Session, job_id: str) -> bool:
+    return job_status(session, job_id) == "CANCELLED"
