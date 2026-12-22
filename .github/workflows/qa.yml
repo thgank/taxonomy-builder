@@ -238,7 +238,7 @@ jobs:
             -H "X-API-Key: ${API_KEY}" \
             -H "Content-Type: application/json" \
             -d '{"type":"FULL_PIPELINE","params":{"method_term_extraction":"both","method_taxonomy":"hybrid","max_terms":120,"min_freq":1,"similarity_threshold":0.55,"chunk_size":1000,"max_depth":6}}')"
-          job_row="$(docker exec taxonomy-postgres-dev psql -U taxonomy -d taxonomy -At -F '|' -c \"SELECT id, COALESCE(taxonomy_version_id::text, '') FROM jobs WHERE collection_id = '${collection_id}' ORDER BY created_at DESC LIMIT 1;\")"
+          job_row="$(docker exec taxonomy-postgres-dev psql -U taxonomy -d taxonomy -At -F '|' -c "SELECT id, COALESCE(taxonomy_version_id::text, '') FROM jobs WHERE collection_id = '${collection_id}' ORDER BY created_at DESC LIMIT 1;")"
           job_id="${job_row%%|*}"
           taxonomy_id="${job_row#*|}"
 
