@@ -1,0 +1,17 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: taxonomy-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - qwen-model-cache:/root/.ollama
+    networks:
+      - taxonomy-net
+
+volumes:
+  qwen-model-cache:
+
+networks:
+  taxonomy-net:
+    driver: bridge
