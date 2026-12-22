@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from app.config import config
+from app.config import REPO_ROOT, config
 from app.db import (
     Concept,
     ConceptOccurrence,
@@ -13,6 +12,7 @@ from app.db import (
     DocumentChunk,
     TaxonomyThresholdProfile,
 )
+from app.job_helper import add_job_event
 from app.pipeline.taxonomy_build.build_types import BuildContext
 from app.pipeline.taxonomy_build.concept_families import infer_concept_families
 from app.pipeline.taxonomy_build.concept_normalization import alias_groups, build_concept_metadata
@@ -54,7 +54,7 @@ def _load_threshold_profile(session: Session, collection_id: str, profile_name: 
 
 
 def _load_edge_ranker(model_path: str) -> object | None:
-    path = Path(model_path)
+    path = REPO_ROOT / model_path
     if not path.exists():
         return None
     try:
@@ -152,6 +152,8 @@ def load_build_context(
         ranker = load_hypernym_ranker(settings.hypernym_ranker_model_path)
     if ranker is None and settings.edge_ranker_enabled:
         ranker = _load_edge_ranker(settings.edge_ranker_model_path)
+    if ranker is None and (settings.enable_hypernym_ranker or settings.edge_ranker_enabled):
+        add_job_event(session, job_id, "WARN", "A ranker is enabled, but its model could not be loaded: edges are not ranked")
     evidence_index: dict[str, list[dict]] = {}
     if settings.evidence_linking_enabled:
         evidence_index = _build_evidence_index(

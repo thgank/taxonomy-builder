@@ -60,6 +60,18 @@ def test_predict_ranker_score_prefers_runtime_hypernym_ranker():
     assert score == 0.92
 
 
+def test_saved_edge_ranker_gets_the_features_it_was_trained_on():
+    rows = []
+    model = SimpleNamespace(predict_proba=lambda batch: rows.extend(batch) or [[0.3, 0.7]])
+    ctx = _ctx()
+    ctx.settings.enable_hypernym_ranker = False
+    ctx.ranker = {"model": model, "feature_name_": ["semantic_similarity", "lexical_similarity"]}
+    features = {"parent_label": "model", "child_label": "palm model", "semantic_similarity": 0.8, "lexical_similarity": 0.5, "other": 1.0}
+
+    assert build_generation.predict_ranker_score(ctx, features) == 0.7
+    assert rows == [[0.8, 0.5]]
+
+
 def test_prune_ranked_candidates_per_child_keeps_top_k():
     ctx = _ctx()
     scored_candidates = [

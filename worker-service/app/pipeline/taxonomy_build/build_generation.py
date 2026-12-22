@@ -157,16 +157,13 @@ def predict_ranker_score(ctx: BuildContext, features: dict[str, float | str]) ->
     try:
         model = ctx.ranker
         model_obj = model
-        names = None
+        names = []
         if isinstance(model, dict):
             model_obj = model.get("model")
             names = list(model.get("feature_name_") or [])
-        if not names and hasattr(model_obj, "feature_name_"):
-            names = list(getattr(model_obj, "feature_name_"))
-        elif not names and hasattr(model_obj, "feature_names_in_"):
-            names = list(getattr(model_obj, "feature_names_in_"))
-        else:
-            names = sorted(k for k, v in features.items() if isinstance(v, (int, float)))
+        for attribute in ("feature_name_", "feature_names_in_"):
+            names = names or list(getattr(model_obj, attribute, []))
+        names = names or sorted(k for k, v in features.items() if isinstance(v, (int, float)))
         numeric_features = build_ranker_feature_map(parent=parent, child=child, base_features=features)
         vector = [[float(numeric_features.get(name, 0.0) or 0.0) for name in names]]
         if hasattr(model_obj, "predict_proba"):

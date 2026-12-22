@@ -184,3 +184,15 @@ def test_synthetic_parent_induction_disabled_is_noop():
 
     assert stats == {"enabled": False, "added_edges": 0, "created_parents": 0}
     assert state.unique_pairs == []
+
+
+def test_zero_means_zero():
+    labels = ["arithmetic reasoning", "commonsense reasoning", "word problem"]
+    ctx = _ctx(labels, scores=dict.fromkeys(labels, 0.1))
+    ctx.settings.synthetic_parent_min_child_score = 0
+    state = SimpleNamespace(unique_pairs=[], candidate_logs=[])
+
+    ctx.settings.synthetic_parent_max_parents = 0
+    assert apply_synthetic_parent_induction(ctx, state)["created_parents"] == 0
+    ctx.settings.synthetic_parent_max_parents = 4
+    assert apply_synthetic_parent_induction(ctx, state)["created_parents"] > 0

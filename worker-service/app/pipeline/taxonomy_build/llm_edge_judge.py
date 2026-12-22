@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.config import config
@@ -455,6 +455,9 @@ def apply_llm_judgment(
                 existing_keys.discard(original_key)
                 existing_keys.add(reverse_key)
                 reversed_edge = True
+                # `llm_score` rates the old direction, the judge vouches for the new one.
+                vouched = llm_score_from_judgment(replace(judgment, decision="accept", relation="is_a"))
+                final_score = ((1.0 - alpha) * current_score) + (alpha * vouched)
 
     final_score = max(0.0, min(1.0, final_score))
     features.update(_llm_feature_vector(judgment, llm_score, hard_reject=hard_reject))

@@ -76,9 +76,12 @@ def optimize_graph(ctx, candidates: list[StageCCandidate], seed_edges: list[dict
         if best is None:
             break
         candidate, objective = best
-        allow_repair_candidate(ctx, candidate, repair_budget)
-        selected.append(_edge_with_stage_c_evidence(candidate, objective, "selected"))
         selected_keys.add((candidate.parent, candidate.child))
+        allowed, reason = allow_repair_candidate(ctx, candidate, repair_budget)
+        if not allowed:
+            decisions.append(StageCSelectionDecision(candidate, "rejected", reason, objective))
+            continue
+        selected.append(_edge_with_stage_c_evidence(candidate, objective, "selected"))
         child_parent[candidate.child] = candidate.parent
         out_degree[candidate.parent] += 1
         decisions.append(StageCSelectionDecision(candidate, "accepted", "selected", objective))
@@ -110,11 +113,10 @@ def hybrid_merge_graph(ctx, candidates: list[StageCCandidate], baseline_edges: l
         max_edges=max(0, int(getattr(ctx.settings, "stage_c_repair_budget", 6)))
     )
     decisions: list[StageCSelectionDecision] = []
-    max_added = max(1, int(getattr(ctx.settings, "stage_c_repair_budget", 6) or 6))
     added = 0
     candidate_by_key = {(candidate.parent, candidate.child): candidate for candidate in candidates}
 
-    while added < max_added:
+    while added < repair_budget.max_edges:
         state = graph_state(selected, nodes)
         best: tuple[StageCCandidate, object] | None = None
         best_utility = -999.0
@@ -143,9 +145,12 @@ def hybrid_merge_graph(ctx, candidates: list[StageCCandidate], baseline_edges: l
         if best is None:
             break
         candidate, objective = best
-        allow_repair_candidate(ctx, candidate, repair_budget)
-        selected.append(_edge_with_stage_c_evidence(candidate, objective, "hybrid_added"))
         selected_keys.add((candidate.parent, candidate.child))
+        allowed, reason = allow_repair_candidate(ctx, candidate, repair_budget)
+        if not allowed:
+            decisions.append(StageCSelectionDecision(candidate, "rejected", reason, objective))
+            continue
+        selected.append(_edge_with_stage_c_evidence(candidate, objective, "hybrid_added"))
         child_parent.setdefault(candidate.child, candidate.parent)
         out_degree[candidate.parent] += 1
         decisions.append(StageCSelectionDecision(candidate, "accepted", "hybrid_added", objective))

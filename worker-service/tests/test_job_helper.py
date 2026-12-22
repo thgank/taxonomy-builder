@@ -41,6 +41,18 @@ def test_update_job_status_sets_progress_stage_and_timestamps():
     session.commit.assert_called_once()
 
 
+def test_running_stage_does_not_revive_a_cancelled_job():
+    job = SimpleNamespace(status="CANCELLED", progress=40, current_stage="terms", started_at=None, finished_at=None)
+    session = MagicMock()
+    session.query.return_value = _query_first(job)
+
+    job_helper.update_job_status(session, "job-1", "RUNNING", progress=80, current_stage="build")
+
+    assert (job.status, job.progress, job.current_stage) == ("CANCELLED", 40, "terms")
+    job_helper.update_job_status(session, "job-1", "FAILED", error_message="no memory")
+    assert job.status == "FAILED"
+
+
 def test_update_taxonomy_status_marks_finished_for_terminal_states():
     taxonomy_version = SimpleNamespace(status="RUNNING", finished_at=None)
     session = MagicMock()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from app.config import REPO_ROOT
 from app.pipeline.taxonomy_build.hypernym_ranker import (
     HypernymRanker,
     HypernymRankerBundle,
@@ -12,7 +13,7 @@ from app.pipeline.taxonomy_build.hypernym_ranker_features import (
 
 
 def load_hypernym_ranker(model_path: str | Path) -> HypernymRanker | None:
-    path = Path(model_path)
+    path = REPO_ROOT / model_path  # where the training script saves it; an absolute path stays as it is
     if not path.exists():
         return None
     try:

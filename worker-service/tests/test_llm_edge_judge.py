@@ -189,6 +189,7 @@ def test_apply_reverse_judgment_reorients_existing_concepts(monkeypatch):
     assert item["edge"]["hypernym"] == "battery storage"
     assert item["edge"]["hyponym"] == "energy"
     assert item["features"]["llm_decision_reverse"] == 1.0
+    assert item["edge"]["score"] > 0.58  # the judge is sure about the new direction
 
 
 def test_bad_llm_output_leaves_candidate_unchanged(monkeypatch):

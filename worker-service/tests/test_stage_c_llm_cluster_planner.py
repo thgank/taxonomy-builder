@@ -1,4 +1,7 @@
+import json
 from types import SimpleNamespace
+
+import httpx
 
 from app.pipeline.taxonomy_build import llm_cluster_planner
 from app.pipeline.taxonomy_build.llm_cluster_planner import (
@@ -102,6 +105,23 @@ def test_llm_cluster_planner_uses_mock_client_and_budget():
     assert len(result) == 1
     assert result[0]["hypernym"] == "language model"
     assert result[0]["hyponym"] == "palm model"
+
+    ctx.settings.stage_c_llm_repair_budget = 0
+    assert plan_cluster_edges(ctx, {"palm": [candidate]}) == []
+
+
+def test_a_plan_gets_more_room_than_a_single_verdict(monkeypatch):
+    requests = []
+
+    def reply(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"edges": []}'}}]})
+
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(reply), **kwargs))
+
+    assert llm_cluster_planner._default_cluster_planner_client({"cluster": "palm", "terms": ["palm", "palm model"]}) == '{"edges": []}'
+    assert requests[0]["max_tokens"] >= 1200
 
 
 def test_llm_cluster_planner_sends_components_and_filters_duplicates():

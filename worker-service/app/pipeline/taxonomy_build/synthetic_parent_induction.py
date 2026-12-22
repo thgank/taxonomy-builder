@@ -86,7 +86,7 @@ def apply_synthetic_parent_induction(ctx, state) -> dict[str, Any]:
     ]
     clusters = _classify_orphans(ctx, orphan_labels)
     min_children = max(1, int(getattr(ctx.settings, "synthetic_parent_min_children", 2) or 2))
-    max_parents = max(0, int(getattr(ctx.settings, "synthetic_parent_max_parents", 8) or 8))
+    max_parents = max(0, int(getattr(ctx.settings, "synthetic_parent_max_parents", 8)))
     max_children = max(
         1,
         int(getattr(ctx.settings, "synthetic_parent_max_children_per_parent", 6) or 6),
@@ -358,11 +358,9 @@ def _pattern_parent(label: str) -> str | None:
 
 def _passes_child_quality_floor(ctx, label: str) -> bool:
     score = _score(ctx, label)
-    if score >= float(getattr(ctx.settings, "synthetic_parent_min_child_score", 0.40) or 0.40):
+    if score >= float(getattr(ctx.settings, "synthetic_parent_min_child_score", 0.40)):
         return True
-    docfreq_floor = float(
-        getattr(ctx.settings, "synthetic_parent_docfreq_score_floor", 0.32) or 0.32
-    )
+    docfreq_floor = float(getattr(ctx.settings, "synthetic_parent_docfreq_score_floor", 0.32))
     min_docfreq = max(
         1,
         int(getattr(ctx.settings, "synthetic_parent_docfreq_min_child_df", 5) or 5),

@@ -106,6 +106,33 @@ def test_graph_optimizer_rejects_cycles_and_respects_repair_budget():
     assert "repair_budget_exhausted" in reasons
 
 
+def test_repair_edge_that_the_judge_has_not_accepted_is_left_out():
+    seed = [{"hypernym": "model", "hyponym": "palm", "score": 0.92, "evidence": {"method": "backbone_root"}}]
+    signals = {"ranker_score": 0.94, "semantic_similarity": 0.84, "lexical_similarity": 0.2}
+    pool = [
+        _candidate("model", "palm", 0.92, "backbone_root"),
+        _candidate("palm", "palm model", 0.91, "component_bridge", **signals),
+    ]
+
+    for build in (optimize_graph, hybrid_merge_graph):
+        with_judge, stats, decisions = build(_ctx(llm_edge_judge_enabled=True), pool, seed)
+        without_judge, _stats, _decisions = build(_ctx(llm_edge_judge_enabled=False), pool, seed)
+
+        assert [(edge["hypernym"], edge["hyponym"]) for edge in with_judge] == [("model", "palm")]
+        assert "repair_requires_llm_accept" in {decision.reason for decision in decisions}
+        assert stats["repair_budget_used"] == 0
+        assert len(without_judge) == 2
+
+
+def test_hybrid_merge_with_no_budget_adds_nothing():
+    seed = [{"hypernym": "model", "hyponym": "palm", "score": 0.92, "evidence": {"method": "backbone_root"}}]
+
+    selected, stats, _decisions = hybrid_merge_graph(_ctx(stage_c_repair_budget=0), [_candidate("palm", "palm model", 0.91)], seed)
+
+    assert len(selected) == 1
+    assert stats["hybrid_added"] == 0
+
+
 def test_hybrid_merge_adds_structural_bridge_on_top_of_baseline():
     ctx = SimpleNamespace(
         settings=SimpleNamespace(

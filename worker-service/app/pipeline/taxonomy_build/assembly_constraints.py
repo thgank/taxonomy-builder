@@ -134,7 +134,7 @@ def allow_low_trust_repair_edge(
 
     profile = low_trust_repair_profile(ctx, parent, child, features)
     ranker = float(ranker_score) if ranker_score is not None else None
-    base_floor = float(getattr(ctx.settings, "hypernym_ranker_min_score", 0.60) or 0.60)
+    base_floor = float(getattr(ctx.settings, "hypernym_ranker_min_score", 0.60))
 
     if normalized_method == "component_anchor_bridge":
         if not bool(profile["anchor_safe"]):

@@ -25,7 +25,7 @@ def plan_cluster_edges(
     client = getattr(ctx, "llm_cluster_planner_client", None) or _default_cluster_planner_client
     if client is None:
         return []
-    budget = max(0, int(getattr(ctx.settings, "stage_c_llm_repair_budget", 8) or 8))
+    budget = max(0, int(getattr(ctx.settings, "stage_c_llm_repair_budget", 8)))
     if budget <= 0:
         return []
     existing_edges = _edge_keys(baseline_edges or [])
@@ -41,7 +41,7 @@ def plan_cluster_edges(
     )
     max_existing_edges_per_request = max(
         0,
-        int(getattr(ctx.settings, "stage_c_llm_planner_existing_edges_per_request", 40) or 40),
+        int(getattr(ctx.settings, "stage_c_llm_planner_existing_edges_per_request", 40)),
     )
     max_batches = max(
         1,
@@ -515,7 +515,7 @@ def _default_cluster_planner_client(payload: dict[str, Any]) -> dict | str | Non
         ],
         "temperature": 0.0,
         "top_p": float(config.llm_top_p),
-        "max_tokens": min(1200, int(config.llm_max_tokens)),
+        "max_tokens": max(1200, int(config.llm_max_tokens)),  # a plan is a list, the judge's limit fits one verdict
         "response_format": {"type": "json_object"},
     }
     headers = {
