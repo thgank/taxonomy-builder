@@ -18,6 +18,7 @@ import {
 } from "@xyflow/react";
 import { useEffect, useState } from "react";
 
+import { getTreeBranches, getTreeStats } from "@/entities/taxonomy/model/get-tree-branches";
 import type { TaxonomyTreeNode } from "@/entities/taxonomy/types/taxonomy";
 import { Button } from "@/shared/ui/button";
 
@@ -38,7 +39,7 @@ const NODE_HEIGHT = 98;
 function ConceptNodeCard({ data }: NodeProps<Node<GraphNodeData>>) {
   return (
     <div className="min-w-[300px] rounded-[24px] border border-[color:var(--color-border)] bg-white/95 px-5 py-4 shadow-[0_14px_32px_rgba(17,17,17,0.08)]">
-      <Handle className="!opacity-0" position={Position.Top} type="target" />
+      <Handle className="!opacity-0" position={Position.Left} type="target" />
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <p className="truncate text-lg font-semibold text-[color:var(--color-ink)]">
@@ -53,11 +54,11 @@ function ConceptNodeCard({ data }: NodeProps<Node<GraphNodeData>>) {
             Score
           </p>
           <p className="mt-1 text-base font-medium text-[color:var(--color-ink)]">
-            {data.score?.toFixed(2) ?? "n/a"}
+            {data.score ? data.score.toFixed(2) : "n/a"}
           </p>
         </div>
       </div>
-      <Handle className="!opacity-0" position={Position.Bottom} type="source" />
+      <Handle className="!opacity-0" position={Position.Right} type="source" />
     </div>
   );
 }
@@ -66,32 +67,15 @@ const nodeTypes = {
   concept: ConceptNodeCard,
 };
 
-function getTreeStats(node: TaxonomyTreeNode): { count: number; maxDepth: number } {
-  if (node.children.length === 0) {
-    return { count: 1, maxDepth: 1 };
-  }
-
-  let count = 1;
-  let maxDepth = 1;
-
-  for (const child of node.children) {
-    const childStats = getTreeStats(child);
-    count += childStats.count;
-    maxDepth = Math.max(maxDepth, childStats.maxDepth + 1);
-  }
-
-  return { count, maxDepth };
-}
-
 function buildGraph(root: TaxonomyTreeNode, rootIndex: number) {
   const graph = new dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}));
   const flowNodes: Node<GraphNodeData>[] = [];
   const flowEdges: Edge[] = [];
 
   graph.setGraph({
-    rankdir: "TB",
-    ranksep: 110,
-    nodesep: 42,
+    rankdir: "LR",
+    ranksep: 90,
+    nodesep: 24,
     marginx: 36,
     marginy: 36,
   });
@@ -111,8 +95,8 @@ function buildGraph(root: TaxonomyTreeNode, rootIndex: number) {
       type: "concept",
       draggable: true,
       position: { x: 0, y: 0 },
-      sourcePosition: Position.Bottom,
-      targetPosition: Position.Top,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
       style: { width: NODE_WIDTH },
       data: {
         conceptId: node.conceptId,
@@ -166,7 +150,8 @@ function buildGraph(root: TaxonomyTreeNode, rootIndex: number) {
   };
 }
 
-export function TaxonomyTreeView({ nodes }: TaxonomyTreeProps) {
+export function TaxonomyTreeView({ nodes: roots }: TaxonomyTreeProps) {
+  const nodes = getTreeBranches(roots);
   const [selectedRootIndex, setSelectedRootIndex] = useState(0);
   const [flowInstance, setFlowInstance] =
     useState<ReactFlowInstance<Node<GraphNodeData>, Edge> | null>(null);
@@ -220,13 +205,13 @@ export function TaxonomyTreeView({ nodes }: TaxonomyTreeProps) {
               Taxonomy graph
             </p>
             <p className="mt-1 text-sm text-[color:var(--color-muted)]">
-              Focused branch view. Switch between root concepts, then drag nodes or pan the canvas.
+              Focused branch view. Switch between branches, then drag nodes or pan the canvas.
             </p>
           </div>
           <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
             <div className="rounded-[18px] border border-[color:var(--color-border)] bg-white/75 px-4 py-3">
               <p className="text-[11px] uppercase tracking-[0.18em] text-[color:var(--color-muted-soft)]">
-                Roots
+                Branches
               </p>
               <p className="mt-1 font-semibold text-[color:var(--color-ink)]">{nodes.length}</p>
             </div>
@@ -272,7 +257,7 @@ export function TaxonomyTreeView({ nodes }: TaxonomyTreeProps) {
           edges={flowEdges}
           fitView
           fitViewOptions={{ maxZoom: 1.05, padding: 0.22 }}
-          minZoom={0.3}
+          minZoom={0.05}
           nodeTypes={nodeTypes}
           nodes={flowNodes}
           onEdgesChange={onEdgesChange}

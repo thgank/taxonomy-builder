@@ -152,7 +152,7 @@ export function TaxonomyExplorer({
         <SectionHeading
           eyebrow="Tree"
           title="Concept hierarchy"
-          description={`Showing ${tree.roots.length} starting branches for this version.`}
+          description="From general concepts to specific ones. A large tree is shown one branch at a time."
         />
         <div className="mt-5">
           <TaxonomyTreeView nodes={tree.roots} />
