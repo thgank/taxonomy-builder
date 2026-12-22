@@ -15,12 +15,10 @@ lxml>=5.1.0
 spacy>=3.7.6
 
 # ── Term extraction / taxonomy ───────────────────────────
-scikit-learn>=1.4.0
 numpy>=1.26.0
 
-# ── Embeddings + clustering ──────────────────────────────
+# ── Embeddings ───────────────────────────────────────────
 sentence-transformers>=3.0.0
-hdbscan>=0.8.38
 
 # ── Health endpoint ──────────────────────────────────────
 fastapi>=0.115.0

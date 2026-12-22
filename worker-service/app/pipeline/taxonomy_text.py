@@ -4,14 +4,9 @@ import re
 
 GENERIC_TERMS = {
     "such", "type", "kind", "form", "sort", "other", "common", "include",
-    "includes", "used", "provide", "provides", "process", "term", "service",
-    "services", "product", "products", "такой", "такие", "тип", "вид", "форма",
-    "түр", "нысан", "санат", "жалпы", "негізгі", "қызмет", "процесс",
-}
-GENERIC_PARENT_TERMS = {
-    "thing", "entity", "object", "item", "category", "class", "group",
-    "set", "kind", "type",
-    "түр", "санат", "топ",
+    "includes", "used", "provide", "provides", "term", "service",
+    "services", "product", "products", "такой", "такие", "тип", "вид",
+    "түр", "нысан", "санат", "жалпы", "негізгі", "қызмет",
 }
 BAD_PARENT_SINGLE_TOKENS = {
     "also", "which", "usually", "many", "significant", "typically", "over",

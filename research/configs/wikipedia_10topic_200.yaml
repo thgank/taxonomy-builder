@@ -18,25 +18,6 @@ methods:
     min_freq: 2
     min_doc_freq: 2
     min_term_quality_score: 0.38
-    min_parent_doc_freq: 3
-    similarity_threshold: 0.56
-    enable_stage_c_global_optimizer: true
-    selector_include_rejected_candidates: true
-    synthetic_parent_induction_enabled: true
-    synthetic_parent_global_root_enabled: true
-    synthetic_parent_global_root_label: knowledge domain
-    synthetic_parent_attach_existing_roots: true
-    synthetic_parent_docfreq_score_floor: 0.30
-    synthetic_parent_docfreq_min_child_df: 3
-    llm_edge_judge_enabled: true
-    stage_c_llm_cluster_planner_enabled: true
-    stage_c_llm_planner_timeout_seconds: 180
-    stage_c_llm_planner_terms_per_request: 12
-    stage_c_llm_planner_components_per_request: 5
-    stage_c_llm_planner_max_batches: 8
-    stage_c_llm_repair_budget: 8
-    stage_c_llm_validate_planned_edges_enabled: true
-    stage_c_llm_validate_min_confidence: 0.78
 plots:
   enabled: true
   projection: pca

@@ -1,7 +1,7 @@
 """
 Unit tests for taxonomy quality metrics and threshold evaluation.
 """
-from app.pipeline.taxonomy_quality import compute_graph_quality, evaluate_quality_gate
+from app.pipeline.taxonomy_quality import compute_graph_quality, evaluate_quality_gate, merge_duplicates
 
 
 class TestComputeGraphQuality:
@@ -60,6 +60,25 @@ class TestComputeGraphQuality:
         assert result["nontrivial_component_count"] == 2
         assert result["connected_largest_component_ratio"] == 0.6
         assert result["disconnected_concept_ratio"] == 0.5
+
+    def test_root_and_categories_are_no_hubs(self):
+        category = [{"method": "category"}]
+        edges = [{"hypernym": "entity", "hyponym": name, "evidence": category} for name in ("animal", "plant", "vehicle")]
+        edges += [{"hypernym": "animal", "hyponym": f"species {i}", "evidence": {"method": "lexicon"}} for i in range(40)]
+        edges += [{"hypernym": "tree", "hyponym": f"wood {i}"} for i in range(6)]
+        edges += [{"hypernym": "species 1", "hyponym": f"breed {i}"} for i in range(2)]
+
+        assert compute_graph_quality(edges, total_concepts=60)["hubness"] == 1.5
+        assert compute_graph_quality(edges[:3], total_concepts=4)["hubness"] == 0.0
+
+
+def test_duplicates_are_merged_with_all_their_evidence():
+    def pair(child, score, evidence):
+        return {"hypernym": "animal", "hyponym": child, "score": score, "evidence": evidence}
+
+    merged = merge_duplicates([pair("cat", 0.7, {"id": 1}), pair("dog", 0.5, {"id": 2}), pair("cat", 0.9, [{"id": 3}])])
+
+    assert merged == [pair("cat", 0.9, [{"id": 1}, {"id": 3}]), pair("dog", 0.5, [{"id": 2}])]
 
 
 class TestEvaluateQualityGate:

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.pipeline.taxonomy_build import text_relations
-from app.pipeline.taxonomy_build.text_relations import head_noun_pairs, pattern_pairs
+from app.pipeline.taxonomy_build.text_relations import head_terms, pattern_pairs, shorter_names
 from tests.tagged import tagged
 
 
@@ -51,7 +51,7 @@ def test_documents_that_agree_make_a_relation_more_certain():
 
     once = text_relations.RELIABILITY["such_as"]
     assert twice["score"] == pytest.approx(1 - (1 - once) ** 2)
-    assert twice["evidence"]["documents"] == 2
+    assert (twice["evidence"]["documents"], twice["evidence"]["confidence"]) == (2, twice["score"])
     assert repeated["score"] == pytest.approx(once)
 
 
@@ -62,6 +62,11 @@ def test_strongest_wording_in_a_document_is_kept():
     (pair,) = pattern_pairs({"en": chunks}, [_concept("vehicle", "vehicles"), _concept("car", "cars")])
 
     assert (pair["evidence"]["pattern"], pair["evidence"]["chunk_id"]) == ("like", "c2")
+
+
+def test_class_is_not_under_its_own_kind():
+    concepts = [_concept("machine learning"), _concept("learning")]
+    assert pattern_pairs({"en": [_chunk("Machine learning such as learning from examples.")]}, concepts) == []
 
 
 def test_only_known_concepts_are_linked():
@@ -78,36 +83,38 @@ def test_long_sentence_is_cut_around_the_relation():
     assert len(snippet) <= text_relations.MAX_SNIPPET
 
 
-def test_term_goes_under_the_longest_known_shorter_name():
+def _heads(concepts):
+    return {label: heads for label, heads in head_terms(concepts, shorter_names(concepts)).items() if heads}
+
+
+def test_shorter_terms_with_the_same_head_the_longest_first():
     concepts = [_concept(label) for label in ("model", "language model", "large language model", "GPT-3", "robot")]
 
-    found = head_noun_pairs(concepts)
-
-    assert _pairs(found) == [("model", "language model"), ("language model", "large language model")]
-    assert found[0]["evidence"] == {"method": "lexical_specialization"}
+    assert shorter_names(concepts)["large language model"] == ["language model", "model"]
+    assert _heads(concepts) == {"language model": ["model"], "large language model": ["language model", "model"]}
 
 
-def test_other_spellings_of_the_class_are_recognised():
-    concepts = [_concept("television", "TV"), _concept("colour TV")]
-    assert _pairs(head_noun_pairs(concepts)) == [("television", "colour TV")]
+def test_other_spellings_of_the_head_are_recognised():
+    assert _heads([_concept("television", "TV"), _concept("colour TV")]) == {"colour TV": ["television"]}
+    assert _heads([_concept("TV", "television set"), _concept("television set")]) == {}  # a label means its own concept
 
 
 def test_part_of_a_proper_name_is_not_its_class():
     concepts = [_concept("America"), _concept("North America"), _concept("ocean"), _concept("Atlantic Ocean")]
-    assert _pairs(head_noun_pairs(concepts)) == [("ocean", "Atlantic Ocean")]
+    assert _heads(concepts) == {"Atlantic Ocean": ["ocean"]}
 
 
-def test_russian_class_is_the_first_noun(monkeypatch):
+def test_russian_head_is_the_first_noun(monkeypatch):
     sentences = {
         "обработка языка": "обработка/N:Nom языка/N:Gen=язык",
         "нервная система": "нервная/A:Nom система/N:Nom",
     }
     concepts = [_concept(label, lang="ru") for label in ("обработка", "язык", "система", *sentences)]
-    assert head_noun_pairs(concepts) == []  # no model, no guess
+    assert _heads(concepts) == {}  # no model, no guess
 
     monkeypatch.setattr(text_relations, "load_spacy", lambda lang: object())
     monkeypatch.setattr(
         text_relations, "parse", lambda labels, nlp: [tagged(sentences.get(label, f"{label}/N:Nom")) for label in labels]
     )
 
-    assert _pairs(head_noun_pairs(concepts)) == [("обработка", "обработка языка"), ("система", "нервная система")]
+    assert _heads(concepts) == {"обработка языка": ["обработка"], "нервная система": ["система"]}

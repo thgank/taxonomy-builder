@@ -33,7 +33,7 @@ Options:
 Env alternatives:
   SAVE_REPORT=true
   REPORT_DIR=reports/quality_runs/my_run
-  EXTRA_JOB_PARAMS_JSON='{"enable_hypernym_ranker":true}'
+  EXTRA_JOB_PARAMS_JSON='{"method_taxonomy":"hearst"}'
 EOF
 }
 
@@ -115,9 +115,7 @@ JOB_PAYLOAD='{
     "max_terms":220,
     "min_freq":2,
     "min_doc_freq":2,
-    "min_term_quality_score":0.40,
-    "min_parent_doc_freq":3,
-    "similarity_threshold":0.58
+    "min_term_quality_score":0.40
   }
 }'
 
@@ -346,22 +344,14 @@ for edge in edges:
     if not isinstance(evidence, dict):
         evidence = {}
     method = str(evidence.get("method", "unknown"))
-    sem = float(evidence.get("semantic_similarity", 0.0) or 0.0)
-    lex = float(evidence.get("lexical_similarity", 0.0) or 0.0)
-    cooc = float(evidence.get("cooccurrence_support", 0.0) or 0.0)
-    snippets = evidence.get("retrieval_snippets") or []
-    snippet = ""
-    if snippets and isinstance(snippets, list) and isinstance(snippets[0], dict):
-        snippet = str(snippets[0].get("snippet", "")).replace("\n", " ").strip()
     edge_rows.append({
         "parent": parent,
         "child": child,
         "score": round(score, 4),
         "method": method,
-        "semantic_similarity": round(sem, 4),
-        "lexical_similarity": round(lex, 4),
-        "cooccurrence_support": round(cooc, 4),
-        "snippet": snippet[:500],
+        "confidence": evidence.get("confidence", ""),
+        "definition": evidence.get("definition", ""),
+        "snippet": evidence.get("snippet", ""),
     })
 
 edge_rows.sort(key=lambda x: x["score"], reverse=True)
@@ -374,9 +364,8 @@ with (report_dir / "relations.tsv").open("w", encoding="utf-8", newline="") as f
             "child",
             "score",
             "method",
-            "semantic_similarity",
-            "lexical_similarity",
-            "cooccurrence_support",
+            "confidence",
+            "definition",
             "snippet",
         ],
         delimiter="\t",

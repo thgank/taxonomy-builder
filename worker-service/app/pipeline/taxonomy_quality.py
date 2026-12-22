@@ -31,12 +31,15 @@ def compute_graph_quality(edges: list[dict], total_concepts: int) -> dict[str, f
     lexical_noise_rate = lexical_noise_count / len(labels) if labels else 0.0
     edge_density = len(edges) / total_concepts
 
+    # The root and the categories below it are broad on purpose.
+    upper = {label for e in edges if _is_category(e) for label in (e["hypernym"], e["hyponym"])}
     out_degrees: dict[str, int] = defaultdict(int)
     adjacency: dict[str, set[str]] = defaultdict(set)
     for e in edges:
         p = e["hypernym"]
         c = e["hyponym"]
-        out_degrees[p] += 1
+        if p not in upper:
+            out_degrees[p] += 1
         adjacency[p].add(c)
         adjacency[c].add(p)
 
@@ -89,6 +92,11 @@ def compute_graph_quality(edges: list[dict], total_concepts: int) -> dict[str, f
     }
 
 
+def _is_category(edge: dict) -> bool:
+    evidence = edge.get("evidence") or {}
+    return "category" in [item.get("method") for item in ([evidence] if isinstance(evidence, dict) else evidence)]
+
+
 def evaluate_quality_gate(report: dict[str, float], thresholds: dict[str, float]) -> list[str]:
     violations: list[str] = []
     if report["edge_density"] < thresholds["min_edge_density"]:
@@ -110,6 +118,20 @@ def evaluate_quality_gate(report: dict[str, float], thresholds: dict[str, float]
             f"{thresholds['max_lexical_noise_rate']:.3f}"
         )
     return violations
+
+
+def merge_duplicates(pairs: list[dict]) -> list[dict]:
+    """One edge for every pair, with the best score and all the evidence."""
+    merged: dict[tuple[str, str], dict] = {}
+    for pair in pairs:
+        key = (pair["hypernym"], pair["hyponym"])
+        evidence = [pair["evidence"]] if isinstance(pair["evidence"], dict) else pair["evidence"]
+        if key in merged:
+            merged[key]["score"] = max(merged[key]["score"], pair["score"])
+            merged[key]["evidence"] = merged[key]["evidence"] + evidence
+        else:
+            merged[key] = {**pair, "evidence": evidence}
+    return list(merged.values())
 
 
 def remove_cycles(edges: list[dict]) -> list[dict]:
