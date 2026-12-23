@@ -52,7 +52,7 @@ def job(monkeypatch):
 def test_terms_and_their_mentions_are_stored(job):
     result = job(TEXTS, min_freq=2, min_doc_freq=2, min_term_quality_score=0)
 
-    assert {"robot arm", "mobile robots", "welding robots"} <= {label.lower() for label in result.concepts}
+    assert {"robot arm", "mobile robot", "welding robot"} <= {label.lower() for label in result.concepts}
     robot = next(row for label, row in result.concepts.items() if label.lower() in ("robot", "robots"))
     assert {"robots", "robot"} <= {form.lower() for form in robot.surface_forms}
     assert robot.lang == "en" and 0 < robot.score <= 1

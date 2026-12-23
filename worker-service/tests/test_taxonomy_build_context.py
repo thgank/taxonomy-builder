@@ -1,126 +1,60 @@
+import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock
-import uuid
 
 from app.pipeline.taxonomy_build import build_context
+from app.pipeline.taxonomy_build.build_context import load_build_context, load_build_settings
 
 
-def _query_first(result):
-    query = MagicMock()
+def _chunk(lang):
+    return SimpleNamespace(id=uuid.uuid4(), lang=lang)
+
+
+def _load(monkeypatch, concepts, rows, lang_groups, params=None):
+    monkeypatch.setattr(build_context, "load_chunks_by_lang", lambda session, collection_id: lang_groups)
+    session = MagicMock()
+    query = session.query.return_value
     query.filter.return_value = query
-    query.order_by.return_value = query
-    query.first.return_value = result
-    return query
+    query.order_by.return_value.all.return_value = concepts
+    query.all.return_value = rows
+    return load_build_context(session, "job-1", "col-1", "tax-1", params or {})
 
 
-def _query_all(result):
-    query = MagicMock()
-    query.filter.return_value = query
-    query.join.return_value = query
-    query.order_by.return_value = query
-    query.all.return_value = result
-    return query
+def test_terms_have_their_mentions_in_the_order_of_the_texts(monkeypatch):
+    first, second, other = _chunk("en"), _chunk("en"), _chunk("ru")
+    cat, animal = (SimpleNamespace(id=uuid.uuid4(), canonical=label) for label in ("cat", "animal"))
+    rows = [(cat.id, second.id, 5, 8), (cat.id, first.id, 9, 12), (cat.id, first.id, 0, 3), (cat.id, uuid.uuid4(), 0, 3)]
+
+    ctx = _load(monkeypatch, [cat, animal], rows, {"en": [first, second], "ru": [other]})
+
+    assert ctx.mentions == {"cat": [(first.id, 0, 3), (first.id, 9, 12), (second.id, 5, 8)]}
+    assert ctx.concepts == [cat]  # an earlier build has added "animal", no text mentions it
+    assert set(ctx.concept_map) == {"cat", "animal"}
+    assert (ctx.job_id, ctx.collection_id, ctx.taxonomy_version_id, ctx.dominant_lang) == ("job-1", "col-1", "tax-1", "en")
 
 
-def test_load_threshold_profile_prefers_collection_profile_and_falls_back_to_global(monkeypatch):
-    collection_profile = SimpleNamespace(id=uuid.uuid4(), profile={"min_edge_accept_score": 0.71})
-    global_profile = SimpleNamespace(id=uuid.uuid4(), profile={"min_edge_accept_score": 0.63})
-    session = MagicMock()
-    session.query.side_effect = [
-        _query_first(collection_profile),
-    ]
+def test_classes_are_named_in_a_language_of_the_lexicon(monkeypatch):
+    groups = {"de": [_chunk("de")] * 3, "kk": [_chunk("kk")] * 2, "ru": [_chunk("ru")]}
 
-    profile_id, profile = build_context._load_threshold_profile(session, "col-1", "default")
-
-    assert profile_id == str(collection_profile.id)
-    assert profile["min_edge_accept_score"] == 0.71
-
-    session = MagicMock()
-    session.query.side_effect = [
-        _query_first(None),
-        _query_first(global_profile),
-    ]
-    monkeypatch.setattr(build_context, "config", SimpleNamespace(threshold_profile_global_fallback=True))
-
-    fallback_id, fallback_profile = build_context._load_threshold_profile(session, "col-1", "default")
-
-    assert fallback_id == str(global_profile.id)
-    assert fallback_profile["min_edge_accept_score"] == 0.63
+    assert _load(monkeypatch, [], [], groups).dominant_lang == "kk"
+    assert _load(monkeypatch, [], [], {"de": groups["de"]}).dominant_lang == "en"
 
 
-def test_build_evidence_index_limits_examples_per_concept():
-    concept = SimpleNamespace(id=uuid.uuid4(), canonical="battery storage", lang="en")
-    occ1 = SimpleNamespace(concept_id=concept.id, snippet="battery storage supports resilience", confidence=0.8)
-    occ2 = SimpleNamespace(concept_id=concept.id, snippet="battery storage balances load", confidence=0.7)
-    chunk1 = SimpleNamespace(text="battery storage supports resilience", lang="en", document_id=uuid.uuid4())
-    chunk2 = SimpleNamespace(text="battery storage balances load", lang="en", document_id=uuid.uuid4())
-    session = MagicMock()
-    session.query.return_value = _query_all([(occ1, chunk1), (occ2, chunk2)])
-
-    index = build_context._build_evidence_index(session, [concept], max_per_concept=1)
-
-    assert list(index.keys()) == ["battery storage"]
-    assert len(index["battery storage"]) == 1
-
-
-def test_load_build_context_assembles_all_runtime_inputs(monkeypatch):
-    concept = SimpleNamespace(id=uuid.uuid4(), canonical="battery storage", score=0.8, collection_id="col-1")
-    chunk = SimpleNamespace(document_id=uuid.uuid4(), lang="en")
-    session = MagicMock()
-    session.query.side_effect = [
-        _query_all([concept]),
-        _query_all([chunk]),
-    ]
-    fake_settings = SimpleNamespace(
-        threshold_profile_name="default",
-        enable_hypernym_ranker=True,
-        hypernym_ranker_model_path="/tmp/hypernym.joblib",
-        edge_ranker_enabled=True,
-        edge_ranker_model_path="/tmp/missing.joblib",
-        evidence_linking_enabled=True,
-        evidence_top_k=2,
-        method="hybrid",
-    )
-    monkeypatch.setattr(build_context, "load_build_settings", lambda params, concept_count: fake_settings)
-    monkeypatch.setattr(build_context, "_load_mentions", lambda session, concepts: ({"battery storage": 3}, {("a", "b"): 0.5}))
-    monkeypatch.setattr(build_context, "_load_threshold_profile", lambda session, collection_id, profile_name: ("profile-1", {"min_edge_accept_score": 0.7}))
-    monkeypatch.setattr(build_context, "load_hypernym_ranker", lambda model_path: {"model": "hypernym"})
-    monkeypatch.setattr(build_context, "_load_edge_ranker", lambda model_path: {"model": "loaded"})
-    monkeypatch.setattr(build_context, "_build_evidence_index", lambda session, concepts, max_per_concept: {"battery storage": [{"snippet": "evidence"}]})
-
-    ctx = build_context.load_build_context(
-        session,
-        job_id="job-1",
-        collection_id="col-1",
-        taxonomy_version_id="tax-1",
-        params={"method_taxonomy": "hybrid"},
+def test_job_parameters_replace_the_defaults():
+    default = load_build_settings({})
+    custom = load_build_settings(
+        {
+            "method_taxonomy": "hearst",
+            "max_depth": "3",
+            "quality_max_hubness": 7,
+            "enforce_quality_gate": True,
+            "llm_edge_judge_enabled": True,
+            "llm_max_candidates_per_job": 5,
+        }
     )
 
-    assert ctx.job_id == "job-1"
-    assert ctx.concept_map["battery storage"] == concept
-    assert ctx.concept_doc_freq["battery storage"] == 3
-    assert ctx.cooccurrence == {("a", "b"): 0.5}
-    assert ctx.dominant_lang == "en"
-    assert ctx.threshold_profile_id == "profile-1"
-    assert ctx.ranker == {"model": "hypernym"}
-    assert ctx.evidence_index["battery storage"][0]["snippet"] == "evidence"
-    assert ctx.concept_metadata["battery storage"].head == "storage"
-    assert "battery storage" in ctx.alias_groups["battery storage"]
-
-
-def test_load_mentions_counts_documents_and_shared_chunks():
-    energy, storage, unused = (SimpleNamespace(id=uuid.uuid4(), canonical=label) for label in ("energy", "storage", "grid"))
-    session = MagicMock()
-    session.query.return_value = _query_all(
-        [
-            (energy.id, "chunk-1", "doc-1"),
-            (storage.id, "chunk-1", "doc-1"),
-            (energy.id, "chunk-2", "doc-1"),
-            (energy.id, "chunk-3", "doc-2"),
-        ]
-    )
-
-    doc_freq, cooccurrence = build_context._load_mentions(session, [energy, storage, unused])
-
-    assert doc_freq == {"energy": 2, "storage": 1, "grid": 0}
-    assert cooccurrence["energy", "storage"] == 1.0
+    assert (default.method, default.max_depth, default.enforce_quality_gate) == ("hybrid", 6, False)
+    assert set(default.quality_thresholds) == set(custom.quality_thresholds)
+    assert (custom.method, custom.max_depth, custom.enforce_quality_gate) == ("hearst", 3, True)
+    assert custom.quality_thresholds["max_hubness"] == 7.0
+    assert (custom.llm_edge_judge_enabled, custom.llm_max_candidates_per_job) == (True, 5)

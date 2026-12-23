@@ -39,8 +39,7 @@ def encode_texts(texts: list[str], *, normalize: bool = True) -> np.ndarray:
     if backend != "sentence_transformers":
         raise ValueError(f"Unsupported embedding backend: {config.embedding_backend}")
 
-    model_name = config.embedding_model_name or "paraphrase-multilingual-MiniLM-L12-v2"
-    model = _load_sentence_transformer(model_name)
+    model = _load_sentence_transformer(config.embedding_model_name)
     try:
         vectors = model.encode(
             texts,

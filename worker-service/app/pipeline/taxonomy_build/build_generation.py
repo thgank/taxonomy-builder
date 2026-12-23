@@ -1,471 +1,119 @@
+"""Turns the terms of a collection into the edges of its taxonomy."""
 from __future__ import annotations
 
-from app.config import config
+import numpy as np
+
+from app.db import Concept
 from app.job_helper import add_job_event, update_job_status
-from app.pipeline.taxonomy_build.build_types import BuildContext, BuildState
-from app.pipeline.taxonomy_build.edge_filters import edge_rejection_reason, parent_validity_score
-from app.pipeline.taxonomy_build.edge_scoring import (
-    TEXT_METHODS,
-    adaptive_method_thresholds,
-    edge_method,
-    edge_min_score,
-    threshold_from_profile,
-)
-from app.pipeline.taxonomy_build.family_taxonomy import filter_family_compatible_edges
-from app.pipeline.taxonomy_build.graph_metrics import dedupe_pairs
-from app.pipeline.taxonomy_build.hypernym_ranker_features import build_ranker_feature_map
-from app.pipeline.taxonomy_build.hypernym_features import build_hypernym_features
-from app.pipeline.taxonomy_build.hypernym_scorer import score_hypernym_candidate
-from app.pipeline.taxonomy_build.llm_edge_judge import apply_llm_to_candidates, should_force_accept
-from app.pipeline.taxonomy_build.pair_ops import collapse_bidirectional_pairs, method_weight
-from app.pipeline.taxonomy_build.text_relations import head_noun_pairs, pattern_pairs
-from app.pipeline.taxonomy_embedding import build_embedding_hierarchy
-from app.pipeline.taxonomy_quality import remove_cycles
-from app.pipeline.taxonomy_text import tokenize
+from app.pipeline.embedding_client import encode_texts
+from app.pipeline.lexicon import LANGUAGES, Lexicon, Usage, load_lexicon
+from app.pipeline.taxonomy_build.build_context import CONTEXT_CHARS, BuildContext
+from app.pipeline.taxonomy_build.lexical_tree import Term, Tree, grow_tree
+from app.pipeline.taxonomy_build.text_relations import head_terms, pattern_pairs, shorter_names
+from app.pipeline.taxonomy_quality import drop_redundant_edges, limit_depth, merge_duplicates, remove_cycles
+from app.pipeline.word_senses import Senses, choose_senses, related_terms
+
+MAX_CONTEXTS = 8  # of a term; the result is the same with 4 or 16
+PEOPLE_AND_PLACES = (18, 15)  # their numbers in CATEGORY_ROOTS
 
 
-def _token_jaccard(a: str, b: str) -> float:
-    at = set(tokenize(a))
-    bt = set(tokenize(b))
-    if not at or not bt:
-        return 0.0
-    return len(at & bt) / max(1, len(at | bt))
+def build_pairs(ctx: BuildContext) -> list[dict]:
+    pairs = pattern_pairs(ctx.lang_groups, ctx.concepts)
+    langs = {lang: len(chunks) for lang, chunks in ctx.lang_groups.items()}
+    add_job_event(ctx.session, ctx.job_id, "INFO", f"Hearst patterns found {len(pairs)} relations across langs={langs}")
+    update_job_status(ctx.session, ctx.job_id, "RUNNING", progress=30)
+    if ctx.settings.method == "hearst":
+        return limit_depth(drop_redundant_edges(remove_cycles(merge_duplicates(pairs))), ctx.settings.max_depth)
 
-
-def _evidence_value(edge: dict, key: str) -> float:
-    ev = edge.get("evidence", [])
-    if isinstance(ev, dict):
-        ev = [ev]
-    best = 0.0
-    for item in ev:
-        if not isinstance(item, dict):
-            continue
-        best = max(best, float(item.get(key, 0.0) or 0.0))
-    return best
-
-
-def _infer_edge_lang(ctx: BuildContext, parent_label: str, child_label: str) -> str:
-    parent = ctx.concept_map.get(parent_label)
-    child = ctx.concept_map.get(child_label)
-    lang = (parent.lang if parent else None) or (child.lang if child else None) or ctx.dominant_lang or "en"
-    return (lang or "en").lower()[:2]
-
-
-def extract_edge_features(
-    ctx: BuildContext,
-    edge: dict,
-    parent_degree: dict[str, int],
-) -> dict[str, float | str]:
-    parent = edge["hypernym"]
-    child = edge["hyponym"]
-    method = edge_method(edge)
-    parent_df = float(ctx.concept_doc_freq.get(parent, 0))
-    child_df = float(ctx.concept_doc_freq.get(child, 0))
-    lexical = max(
-        _token_jaccard(parent, child),
-        _evidence_value(edge, "lexical_similarity"),
-    )
-    semantic = max(
-        _evidence_value(edge, "semantic_similarity"),
-        _evidence_value(edge, "cosine_similarity"),
-        _evidence_value(edge, "similarity"),
-    )
-    cooc = float(ctx.cooccurrence.get((parent, child), 0.0))
-    parent_validity = parent_validity_score(parent, ctx.concept_doc_freq)
-    features = {
-        "parent_label": parent,
-        "child_label": child,
-        "method": method,
-        "lang": _infer_edge_lang(ctx, parent, child),
-        "base_score": float(edge.get("score", 0.0)),
-        "semantic_similarity": round(semantic, 6),
-        "lexical_similarity": round(lexical, 6),
-        "cooccurrence_support": round(cooc, 6),
-        "parent_validity": round(parent_validity, 6),
-        "parent_doc_freq": round(parent_df, 6),
-        "child_doc_freq": round(child_df, 6),
-        "df_gap": round(parent_df - child_df, 6),
-        "token_len_gap": float(len(tokenize(parent)) - len(tokenize(child))),
-        "projected_parent_outdegree": float(parent_degree.get(parent, 0)),
-    }
-    features.update(
-        build_hypernym_features(
-            ctx,
-            parent,
-            child,
-            method=method,
-            semantic=semantic,
-            lexical=lexical,
-            cooc=cooc,
-        )
-    )
-    return features
-
-
-def predict_ranker_score(ctx: BuildContext, features: dict[str, float | str]) -> float | None:
-    if ctx.ranker is None:
-        return None
-    parent = str(features.get("parent_label", "") or "").strip()
-    child = str(features.get("child_label", "") or "").strip()
-    if not parent or not child:
-        return None
-    if getattr(ctx.settings, "enable_hypernym_ranker", False) and hasattr(ctx.ranker, "score"):
-        try:
-            if (
-                getattr(ctx.settings, "hypernym_ranker_require_family_compatibility", True)
-                and float(features.get("cross_family", 0.0) or 0.0) > 0.0
-                and float(features.get("family_overlap_count", 0.0) or 0.0) <= 0.0
-                and float(features.get("backbone_bridge", 0.0) or 0.0) <= 0.0
-            ):
-                return None
-            return float(ctx.ranker.score(child=child, parent=parent, features=features))
-        except Exception:
-            return None
-    try:
-        model = ctx.ranker
-        model_obj = model
-        names = []
-        if isinstance(model, dict):
-            model_obj = model.get("model")
-            names = list(model.get("feature_name_") or [])
-        for attribute in ("feature_name_", "feature_names_in_"):
-            names = names or list(getattr(model_obj, attribute, []))
-        names = names or sorted(k for k, v in features.items() if isinstance(v, (int, float)))
-        numeric_features = build_ranker_feature_map(parent=parent, child=child, base_features=features)
-        vector = [[float(numeric_features.get(name, 0.0) or 0.0) for name in names]]
-        if hasattr(model_obj, "predict_proba"):
-            proba = model_obj.predict_proba(vector)
-            if proba is not None and len(proba) > 0:
-                return float(proba[0][-1])
-        pred = model_obj.predict(vector)
-        if pred is not None and len(pred) > 0:
-            return float(pred[0])
-    except Exception:
-        return None
-    return None
-
-
-def _ranker_blend_alpha(ctx: BuildContext) -> float:
-    if getattr(ctx.settings, "enable_hypernym_ranker", False):
-        return 0.68
-    return float(getattr(ctx.settings, "edge_ranker_blend_alpha", 0.45))
-
-
-def _prune_ranked_candidates_per_child(
-    ctx: BuildContext,
-    scored_candidates: list[dict],
-) -> list[dict]:
-    if not getattr(ctx.settings, "enable_hypernym_ranker", False):
-        return scored_candidates
-    top_k = max(1, int(getattr(ctx.settings, "hypernym_ranker_top_k", 8) or 8))
-    buckets: dict[str, list[dict]] = {}
-    ordered_children: list[str] = []
-    for item in scored_candidates:
-        child = str((item.get("edge") or {}).get("hyponym", "") or "")
-        if child not in buckets:
-            buckets[child] = []
-            ordered_children.append(child)
-        buckets[child].append(item)
-    kept: list[dict] = []
-    for child in ordered_children:
-        items = sorted(
-            buckets[child],
-            key=lambda item: (
-                float(item.get("ranker_score", -1.0) if item.get("ranker_score") is not None else -1.0),
-                float(item.get("final_score", 0.0) or 0.0),
-            ),
-            reverse=True,
-        )
-        kept.extend(items[:top_k])
-    return kept
-
-
-def _risk_score(features: dict[str, float | str], final_score: float, rejected_reason: str | None) -> float:
-    uncertainty = 1.0 - abs((2.0 * final_score) - 1.0)
-    parent_validity = float(features.get("parent_validity", 0.0) or 0.0)
-    lexical = float(features.get("lexical_similarity", 0.0) or 0.0)
-    df_gap = float(features.get("df_gap", 0.0) or 0.0)
-    inversion = 1.0 if df_gap < -1.0 else 0.0
-    risk = (0.35 * uncertainty) + (0.25 * max(0.0, 0.55 - parent_validity)) + (0.20 * (1.0 - lexical)) + (0.20 * inversion)
-    if rejected_reason:
-        risk += 0.10
-    return max(0.0, min(1.0, risk))
-
-
-def build_candidate_log(
-    ctx: BuildContext,
-    edge: dict,
-    features: dict[str, float | str],
-    decision: str,
-    rejection_reason: str | None,
-    min_score: float,
-    ranker_score: float | None,
-    evidence_score: float | None,
-    stage: str = "initial_filter",
-) -> dict:
-    parent = ctx.concept_map.get(edge["hypernym"])
-    child = ctx.concept_map.get(edge["hyponym"])
-    final_score = float(edge.get("score", 0.0))
-    risk = _risk_score(features, final_score, rejection_reason)
-    feature_vector = dict(features)
-    if ranker_score is not None:
-        feature_vector["ranker_score"] = round(float(ranker_score), 6)
-    if evidence_score is not None:
-        feature_vector["evidence_score"] = round(float(evidence_score), 6)
-    return {
-        "taxonomy_version_id": ctx.taxonomy_version_id,
-        "collection_id": ctx.collection_id,
-        "parent_concept_id": str(parent.id) if parent else None,
-        "child_concept_id": str(child.id) if child else None,
-        "parent_label": edge["hypernym"],
-        "child_label": edge["hyponym"],
-        "lang": str(features.get("lang", "unknown")),
-        "method": str(features.get("method", "unknown")),
-        "stage": stage,
-        "base_score": float(features.get("base_score", 0.0) or 0.0),
-        "ranker_score": ranker_score,
-        "evidence_score": evidence_score,
-        "final_score": final_score,
-        "decision": decision,
-        "risk_score": risk,
-        "rejection_reason": rejection_reason,
-        "feature_vector": feature_vector,
-        "evidence": edge.get("evidence", {}),
-        "min_score": min_score,
-    }
-
-
-def build_all_relation_candidates(ctx: BuildContext) -> list[dict]:
-    all_pairs: list[dict] = []
-    if ctx.method in ("hearst", "hybrid"):
-        pairs = pattern_pairs(ctx.lang_groups, ctx.concepts)
-        all_pairs.extend(pairs)
-        add_job_event(
-            ctx.session,
-            ctx.job_id,
-            "INFO",
-            f"Hearst patterns found {len(pairs)} relations across langs={ctx.lang_counts}",
-        )
-        update_job_status(ctx.session, ctx.job_id, "RUNNING", progress=30)
-
-    # Clustering says that two terms are close, not that one is a kind of the other: next to the pairs
-    # found in the text it adds almost only wrong ones, so the hybrid method does without it.
-    if ctx.method == "embedding":
-        pairs = build_embedding_hierarchy(
-            ctx.concepts,
-            ctx.settings.sim_threshold,
-            parent_pool_size=ctx.settings.parent_pool_size,
-            max_children_per_parent=ctx.settings.max_children_per_parent,
-            adaptive_percentile=ctx.settings.adaptive_percentile,
-            concept_doc_freq=ctx.concept_doc_freq,
-            min_parent_doc_freq=ctx.settings.min_parent_doc_freq,
-            family_map=ctx.family_map,
-            primary_family_by_concept=ctx.primary_family_by_concept,
-            backbone_roots=ctx.backbone_roots,
-        )
-        pairs = filter_family_compatible_edges(ctx, pairs)
-        all_pairs.extend(pairs)
-        add_job_event(ctx.session, ctx.job_id, "INFO", f"Embedding clustering found {len(pairs)} relations")
-
-    if ctx.method in ("embedding", "hybrid"):
-        pairs = head_noun_pairs(ctx.concepts)
-        all_pairs.extend(pairs)
-        add_job_event(ctx.session, ctx.job_id, "INFO", f"Head nouns of the terms give {len(pairs)} relations")
-        update_job_status(ctx.session, ctx.job_id, "RUNNING", progress=60)
-    return all_pairs
-
-
-def build_initial_state(ctx: BuildContext, all_pairs: list[dict]) -> BuildState:
-    unique_pairs = dedupe_pairs(all_pairs)
-    unique_pairs = collapse_bidirectional_pairs(unique_pairs, ctx.concept_doc_freq)
-    unique_pairs = remove_cycles(unique_pairs)
-
-    min_edge_accept_score = float(
-        ctx.params.get("min_edge_accept_score", config.min_edge_accept_score)
-    )
-    method_thresholds = adaptive_method_thresholds(
-        unique_pairs,
-        min_edge_accept_score,
-        ctx.settings.adaptive_edge_accept_percentile,
-    )
-    parent_degree: dict[str, int] = {}
-    for edge in unique_pairs:
-        parent_degree[edge["hypernym"]] = parent_degree.get(edge["hypernym"], 0) + 1
-
-    accepted_pairs: list[dict] = []
-    deferred_pairs: list[dict] = []
-    candidate_logs: list[dict] = []
-    scored_candidates: list[dict] = []
-    soft_reject_reasons = {"score_below_threshold", "low_semantic_evidence", "single_to_single"}
-    for edge in unique_pairs:
-        method = edge_method(edge)
-        features = extract_edge_features(ctx, edge, parent_degree)
-        default_min_score = edge_min_score(edge, min_edge_accept_score, method_thresholds)
-        if ctx.settings.adaptive_thresholds_enabled:
-            prof_min = threshold_from_profile(
-                ctx.threshold_profile,
-                method=method,
-                lang=str(features.get("lang", "")),
-                fallback=default_min_score,
-            )
-            method_thresholds[method] = prof_min
-            min_score = float(prof_min)
-        else:
-            min_score = default_min_score
-
-        base = float(edge.get("score", 0.0))
-        cooc = float(features["cooccurrence_support"])
-        method_w = method_weight(method)
-        parent_validity = float(features["parent_validity"])
-        evidence_score = (
-            (0.65 * float(features["semantic_similarity"]))
-            + (0.25 * float(features["lexical_similarity"]))
-            + (0.10 * cooc)
-        )
-        composite = max(0.0, min(1.0, (method_w * base) + (0.20 * cooc) + (0.18 * parent_validity)))
-        ranker_score = predict_ranker_score(ctx, features)
-        min_ranker_score = (
-            float(getattr(ctx.settings, "hypernym_ranker_min_score", 0.60))
-            if getattr(ctx.settings, "enable_hypernym_ranker", False)
-            else float(getattr(ctx.settings, "edge_ranker_min_confidence", 0.40))
-        )
-        if ranker_score is not None and ranker_score < min_ranker_score:
-            ranker_score = None
-        final_score = score_hypernym_candidate(
-            method=method,
-            base_score=base if method in TEXT_METHODS else composite,
-            features=features,
-            ranker_score=ranker_score,
-            evidence_score=evidence_score if ctx.settings.evidence_linking_enabled else None,
-            ranker_alpha=_ranker_blend_alpha(ctx),
-            evidence_alpha=0.12,
-        )
-        edge["score"] = round(final_score, 4)
-        ev = edge.get("evidence", {})
-        if isinstance(ev, dict) and method not in TEXT_METHODS:
-            ev["semantic_similarity"] = round(float(features["semantic_similarity"]), 4)
-            ev["lexical_similarity"] = round(float(features["lexical_similarity"]), 4)
-            ev["cooccurrence_support"] = round(cooc, 4)
-            ev["parent_validity"] = round(parent_validity, 4)
-            ev["composite_score"] = round(composite, 4)
-            if ranker_score is not None:
-                ev["ranker_score"] = round(ranker_score, 4)
-            if ctx.settings.evidence_linking_enabled:
-                ev["evidence_score"] = round(evidence_score, 4)
-            edge["evidence"] = ev
-
-        reason = edge_rejection_reason(edge, ctx.concept_doc_freq, min_score)
-        scored_candidates.append(
-            {
-                "edge": edge,
-                "features": features,
-                "min_score": min_score,
-                "ranker_score": ranker_score,
-                "evidence_score": evidence_score,
-                "final_score": final_score,
-                "rejection_reason": reason,
-            }
-        )
-
-    scored_candidates = _prune_ranked_candidates_per_child(ctx, scored_candidates)
-
-    llm_applied = apply_llm_to_candidates(ctx, scored_candidates)
-    if llm_applied:
-        add_job_event(
-            ctx.session,
-            ctx.job_id,
-            "INFO",
-            f"LLM edge judge scored {llm_applied} candidate relations",
-        )
-
-    rejected = 0
-    for item in scored_candidates:
-        edge = item["edge"]
-        features = item["features"]
-        min_score = float(item["min_score"])
-        ranker_score = item["ranker_score"]
-        evidence_score = item["evidence_score"]
-        if item.get("llm_reversed"):
-            llm_features = {k: v for k, v in features.items() if str(k).startswith("llm_")}
-            features = extract_edge_features(ctx, edge, parent_degree)
-            features.update(llm_features)
-            item["features"] = features
-            method = edge_method(edge)
-            default_min_score = edge_min_score(edge, min_edge_accept_score, method_thresholds)
-            if ctx.settings.adaptive_thresholds_enabled:
-                prof_min = threshold_from_profile(
-                    ctx.threshold_profile,
-                    method=method,
-                    lang=str(features.get("lang", "")),
-                    fallback=default_min_score,
-                )
-                method_thresholds[method] = prof_min
-                min_score = float(prof_min)
-            else:
-                min_score = default_min_score
-            cooc = float(features["cooccurrence_support"])
-            evidence_score = (
-                (0.65 * float(features["semantic_similarity"]))
-                + (0.25 * float(features["lexical_similarity"]))
-                + (0.10 * cooc)
-            )
-            item["min_score"] = min_score
-            item["evidence_score"] = evidence_score
-        reason = (
-            item.get("rejection_reason")
-            if item.get("llm_forced_reject")
-            else edge_rejection_reason(edge, ctx.concept_doc_freq, min_score)
-        )
-        if should_force_accept(item, reason):
-            reason = None
-        if reason is None:
-            accepted_pairs.append(edge)
-            candidate_logs.append(
-                build_candidate_log(
-                    ctx,
-                    edge,
-                    features,
-                    decision="accepted",
-                    rejection_reason=None,
-                    min_score=min_score,
-                    ranker_score=ranker_score,
-                    evidence_score=evidence_score if ctx.settings.evidence_linking_enabled else None,
-                )
-            )
-        else:
-            rejected += 1
-            if ctx.settings.global_selector_enabled and reason in soft_reject_reasons:
-                deferred_pairs.append(edge)
-            candidate_logs.append(
-                build_candidate_log(
-                    ctx,
-                    edge,
-                    features,
-                    decision="rejected",
-                    rejection_reason=reason,
-                    min_score=min_score,
-                    ranker_score=ranker_score,
-                    evidence_score=evidence_score if ctx.settings.evidence_linking_enabled else None,
-                )
-            )
-
-    unique_pairs = accepted_pairs
+    tree = _tree(ctx, pairs, load_lexicon())
     add_job_event(
         ctx.session,
         ctx.job_id,
         "INFO",
-        f"Adaptive edge accept thresholds: default={min_edge_accept_score:.2f}, "
-        f"per_method={method_thresholds}, accepted={len(unique_pairs)}, rejected={rejected}, "
-        f"profile_id={ctx.threshold_profile_id or 'none'}, ranker={str(ctx.ranker is not None).lower()}",
+        f"Tree: {len(ctx.concepts) - len(tree.left_out)} of {len(ctx.concepts)} terms placed, "
+        f"{len(tree.classes)} classes added"
+        + (f"; no class found for: {', '.join(tree.left_out)}" if tree.left_out else ""),
     )
+    return tree.pairs
 
-    return BuildState(
-        unique_pairs=unique_pairs,
-        connectivity_candidate_pool=deferred_pairs,
-        min_edge_accept_score=min_edge_accept_score,
-        method_thresholds=method_thresholds,
-        candidate_logs=candidate_logs,
-        ranker_enabled=ctx.ranker is not None and (
-            ctx.settings.edge_ranker_enabled or getattr(ctx.settings, "enable_hypernym_ranker", False)
-        ),
-    )
+
+def _tree(ctx: BuildContext, found_in_text: list[dict], lexicon: Lexicon) -> Tree:
+    names = shorter_names(ctx.concepts)
+    heads = head_terms(ctx.concepts, names)
+    parents: dict[str, list[dict]] = {}
+    for pair in sorted(found_in_text, key=lambda p: (-p["evidence"]["documents"], -p["score"], p["hypernym"])):
+        parents.setdefault(pair["hyponym"], []).append(pair)
+
+    own = {c.canonical: _senses_of(c, lexicon) for c in ctx.concepts}
+    candidates = {
+        c.canonical: own[c.canonical] or _senses_of_head(c.canonical, names[c.canonical], lexicon, _lang(c)) for c in ctx.concepts
+    }
+    senses = _choose(ctx, {label: found for label, found in candidates.items() if found}, lexicon)
+    terms = [
+        Term(
+            label=c.canonical,
+            spellings=tuple(c.surface_forms or ()),
+            mentions=len(ctx.mentions[c.canonical]),
+            senses=senses.get(c.canonical, {}),
+            known=bool(own[c.canonical]),
+            heads=heads[c.canonical],
+            parents=parents.get(c.canonical, ()),
+        )
+        for c in ctx.concepts
+    ]
+    lang = ctx.dominant_lang
+    usage = Usage((chunk.text for chunk in ctx.lang_groups.get(lang, ())), lang, lexicon)
+    return grow_tree(terms, lexicon, usage, lang, ctx.settings.max_depth)
+
+
+def _lang(concept: Concept) -> str:
+    lang = (concept.lang or "")[:2].lower()
+    return lang if lang in LANGUAGES else "en"
+
+
+def _senses_of(concept: Concept, lexicon: Lexicon) -> dict[int, float]:
+    label, lang = concept.canonical, _lang(concept)
+    found = dict(lexicon.senses([label], lang))
+    if lang == "en":  # "assets" has a sense that "asset" has not
+        for form in concept.surface_forms or ():
+            if form.lower()[:3] == label.lower()[:3] and form.count(" ") == label.count(" "):
+                found = lexicon.exact(form, lang) | found
+    if " " not in label and label != label.lower():  # "Alpaca" the model is not the animal
+        named = {s: weight for s, weight in found.items() if lexicon.is_proper_name(s, label, lang)}
+        return named or ({} if lang == "en" else found)
+    if lang == "en":  # and "newton" the unit is not the scientist
+        somebody = {s for s in found if lexicon.file[s] in PEOPLE_AND_PLACES and lexicon.is_proper_name(s, label, lang)}
+        return {s: weight for s, weight in found.items() if s not in somebody} or found
+    return found
+
+
+def _senses_of_head(label: str, names: list[str], lexicon: Lexicon, lang: str) -> dict[int, float]:
+    for name in names:
+        if name.isupper() and not label.isupper():
+            continue  # "pre-trained LM" is not about lumens
+        if found := lexicon.senses([name], lang):
+            return found
+    return {}
+
+
+def _choose(ctx: BuildContext, candidates: dict[str, dict[int, float]], lexicon: Lexicon) -> dict[str, Senses]:
+    texts = {chunk.id: chunk.text for chunks in ctx.lang_groups.values() for chunk in chunks}
+    contexts = {}
+    for label in candidates:
+        found = ctx.mentions[label]
+        spread = [found[i * len(found) // MAX_CONTEXTS] for i in range(MAX_CONTEXTS)] if len(found) > MAX_CONTEXTS else found
+        contexts[label] = [
+            " ".join(texts[chunk][max(0, start - CONTEXT_CHARS) : end + CONTEXT_CHARS].split()) for chunk, start, end in spread
+        ]
+    neighbours = related_terms({label: {chunk for chunk, _, _ in found} for label, found in ctx.mentions.items()})
+    langs = {c.canonical: _lang(c) for c in ctx.concepts}
+    return choose_senses(candidates, contexts, neighbours, lexicon, langs, lambda found: _encode(ctx, found))
+
+
+def _encode(ctx: BuildContext, texts: list[str]) -> np.ndarray:
+    try:
+        return encode_texts(texts)
+    except Exception as error:  # the model is not there and cannot be downloaded, the memory is full, ...
+        message = f"No text encoder ({error}): senses are chosen without the sentences, expect more wrong edges"
+        add_job_event(ctx.session, ctx.job_id, "WARN", message)
+        return np.zeros((len(texts), 1))

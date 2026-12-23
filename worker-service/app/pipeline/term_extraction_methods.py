@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from os.path import commonprefix
 
-from app.pipeline.noun_phrases import Phrase, Token
+from app.pipeline.noun_phrases import Phrase, Token, kazakh_nominative
 
 Key = tuple[str, ...]
 _WORD_SPLIT_RE = re.compile(r"[ -]")
@@ -21,10 +22,12 @@ _RUSSIAN_RE = re.compile(r"[а-яё]", re.IGNORECASE)
 @dataclass
 class Term:
     key: Key
+    lang: str = "en"
     forms: Counter = field(default_factory=Counter)  # (spelling, rank of the form) -> mentions
     mentions: list[tuple[int, int, int]] = field(default_factory=list)  # chunk number, start and end offset
     longer: Counter = field(default_factory=Counter)  # longer terms that this one was a part of
     singular: bool = False  # the texts use the singular of the head noun, even if not in this term
+    is_word: Callable[[str], bool] = lambda word: False  # is it a dictionary form?
 
     def absorb(self, other: Term) -> None:
         self.forms.update(other.forms)
@@ -43,9 +46,14 @@ class Term:
         text = min(by_rank[rank], key=lambda t: (-by_rank[rank][t], t))
         if sum(n for (form, _), n in forms.items() if form.islower()) >= 0.1 * total:
             text = text.lower()
-        if rank == 0 and _RUSSIAN_RE.search(text):
-            return nominative(text)
+        if len(self.key) == 1 and self.is_word(self.key[0]) and not self.is_word(text.lower()):
+            kept = len(commonprefix([text.lower(), self.key[0]]))  # as written: "Земл" + "я"
+            return text[:kept] + self.key[0][kept:]
         last = _WORD_SPLIT_RE.split(text)[-1]
+        if rank == 0 and self.lang == "kk" and kazakh_nominative(last, self.key[-1]) != last:
+            return text[: -len(last)] + kazakh_nominative(last, self.key[-1])
+        if rank == 0 and self.lang == "ru" and _RUSSIAN_RE.search(text):
+            return nominative(text)
         if rank == 0 and last.endswith("s") and not last.endswith("ics"):
             if last[:-1].isupper():  # "SVMs"
                 return text[:-1]
@@ -66,7 +74,7 @@ class Term:
 
 
 @lru_cache(maxsize=1)
-def _russian_morphology():
+def russian_morphology():
     import pymorphy3  # comes with the Russian spaCy model
 
     return pymorphy3.MorphAnalyzer()
@@ -75,7 +83,7 @@ def _russian_morphology():
 def nominative(text: str) -> str:
     """ "нервной системы" -> "нервная система". The words after the head noun keep their form."""
     try:
-        morphology = _russian_morphology()
+        morphology = russian_morphology()
     except ImportError:
         return text
     words = text.split()
@@ -101,16 +109,23 @@ def nominative(text: str) -> str:
 class TermIndex:
     """Terms by key. `resolve` maps an abbreviation or another spelling to the key it is stored under."""
 
-    def __init__(self, parsed: list[list[Token]], phrases: list[list[Phrase]]) -> None:
+    def __init__(
+        self,
+        parsed: list[list[Token]],
+        phrases: list[list[Phrase]],
+        langs: list[str],
+        is_word: Callable[[str], bool] = lambda word: False,
+    ) -> None:
         self._same = find_abbreviations(parsed, phrases)
         self.terms: dict[Key, Term] = {}
         self._wider: dict[Key, list[Key]] = {}
-        for number, (tokens, found) in enumerate(zip(parsed, phrases)):
+        for number, (tokens, found, lang) in enumerate(zip(parsed, phrases, langs)):
             for phrase in found:
-                self._add(number, tokens, phrase)
+                self._add(number, tokens, phrase, lang)
         singular = {text.lower() for term in self.terms.values() for text, rank in term.forms if rank == 2}
         for key, term in self.terms.items():
             term.singular = key[-1] in singular
+            term.is_word = is_word
         self._merge_spellings()
 
     def resolve(self, key: Key) -> Key:
@@ -123,12 +138,12 @@ class TermIndex:
         found = (self.resolve(k) for k in self._wider.get(key, ()))
         return [k for k in found if k != key]
 
-    def _add(self, number: int, tokens: list[Token], phrase: Phrase) -> None:
+    def _add(self, number: int, tokens: list[Token], phrase: Phrase, lang: str) -> None:
         whole = phrase.names[0]
         for names in (phrase.names, *phrase.inner):
             for i, name in enumerate(names):
                 key = self.resolve(name.key)
-                term = self.terms.get(key) or self.terms.setdefault(key, Term(key))
+                term = self.terms.get(key) or self.terms.setdefault(key, Term(key, lang))
                 last = tokens[name.end - 1]
                 term.forms[name.text, name.rank] += 1
                 term.mentions.append((number, tokens[name.start].start, last.start + len(last.text)))
@@ -167,4 +182,8 @@ def find_abbreviations(parsed: list[list[Token]], phrases: list[list[Phrase]]) -
                 if [w[:1].upper() for w in _WORD_SPLIT_RE.split(name.text)] == list(short):
                     found[phrase.names[0].key][name.key] += 1
                     break
-    return {short: longs.most_common(1)[0][0] for short, longs in found.items()}
+    capitals = Counter()  # "LAMP" may be a program, but a "lamp" is not
+    for name in (name for in_chunk in phrases for p in in_chunk for names in (p.names, *p.inner) for name in names):
+        if name.key in found:
+            capitals[name.key] += 1 if name.text.removesuffix("s").isupper() else -1
+    return {short: longs.most_common(1)[0][0] for short, longs in found.items() if capitals[short] > 0}

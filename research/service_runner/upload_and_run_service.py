@@ -16,12 +16,6 @@ DEFAULT_PARAMS = {
     "min_freq": 2,
     "min_doc_freq": 2,
     "min_term_quality_score": 0.40,
-    "min_parent_doc_freq": 3,
-    "similarity_threshold": 0.58,
-    "enable_stage_c_global_optimizer": True,
-    "selector_include_rejected_candidates": True,
-    "synthetic_parent_induction_enabled": True,
-    "synthetic_parent_global_root_enabled": True,
 }
 
 

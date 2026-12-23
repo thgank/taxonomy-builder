@@ -16,7 +16,7 @@ from pika.adapters.blocking_connection import BlockingChannel
 from app.config import config
 from app.logger import get_logger
 from app.db import get_session, DeadLetterLog
-from app.job_helper import update_job_status, add_job_event, is_job_cancelled
+from app.job_helper import update_job_status, add_job_event, job_status
 
 log = get_logger(__name__)
 
@@ -144,12 +144,14 @@ def _on_message(
         handler(session, msg)
         handler_completed = True
 
-        # Respect cancellation: do not route or finalize as SUCCESS.
-        if job_id and is_job_cancelled(session, job_id):
+        # Respect cancellation and a failed quality gate: do not route or finalize as SUCCESS.
+        status = job_status(session, job_id) if job_id else None
+        if status in ("CANCELLED", "FAILED"):
             add_job_event(
                 session, job_id, "INFO",
-                f"Stage '{method.routing_key}' stopped: job already cancelled",
+                f"Stage '{method.routing_key}' stopped: job already {status.lower()}",
             )
+            _release_collection_lock(session, job_id)
             channel.basic_ack(delivery_tag=method.delivery_tag)
             return
 

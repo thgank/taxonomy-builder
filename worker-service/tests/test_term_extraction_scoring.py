@@ -12,7 +12,7 @@ def _term(*chunks):
 
 def _index(*sentences):
     parsed = [tagged(s) for s in sentences]
-    return TermIndex(parsed, [noun_phrases(tokens, "en") for tokens in parsed])
+    return TermIndex(parsed, [noun_phrases(tokens, "en") for tokens in parsed], ["en"] * len(parsed))
 
 
 def test_eligible_terms_need_mentions_and_documents():

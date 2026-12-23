@@ -1,122 +1,68 @@
-from types import SimpleNamespace
 import uuid
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+from app.db import Concept, TaxonomyEdge
 from app.pipeline.taxonomy_build import build_persistence
 
 
-class _FakeQuery:
-    def __init__(self):
-        self.filtered = False
-        self.deleted = False
-
-    def filter(self, *_args, **_kwargs):
-        self.filtered = True
-        return self
-
-    def delete(self):
-        self.deleted = True
-        return 1
-
-
-class _FakeSession:
-    def __init__(self):
-        self.query_obj = _FakeQuery()
-        self.added = []
-        self.commits = 0
-
-    def query(self, _model):
-        return self.query_obj
-
-    def commit(self):
-        self.commits += 1
-
-    def add(self, row):
-        self.added.append(row)
-
-
-def _ctx(**settings_overrides):
-    settings = SimpleNamespace(
-        active_learning_enabled=True,
-        active_learning_batch_size=2,
-    )
-    for key, value in settings_overrides.items():
-        setattr(settings, key, value)
-    parent = SimpleNamespace(id=uuid.uuid4())
-    child = SimpleNamespace(id=uuid.uuid4())
+def _ctx():
+    session = MagicMock()
+    session.added = []
+    session.add.side_effect = session.added.append
+    session.add_all.side_effect = lambda rows: session.added.extend(rows)
     return SimpleNamespace(
-        session=_FakeSession(),
-        taxonomy_version_id=uuid.uuid4(),
-        collection_id=uuid.uuid4(),
+        session=session,
         job_id="job-1",
-        method="hybrid",
-        settings=settings,
-        concept_map={"energy": parent, "battery storage": child},
+        collection_id=uuid.uuid4(),
+        taxonomy_version_id=uuid.uuid4(),
+        dominant_lang="ru",
+        settings=SimpleNamespace(method="hybrid"),
+        concept_map={"кошка": SimpleNamespace(id=uuid.uuid4()), "собака": SimpleNamespace(id=uuid.uuid4())},
     )
 
 
-def test_persist_taxonomy_edges_replaces_old_edges_and_skips_unknown_concepts():
+def _pair(parent, child, evidence):
+    return {"hypernym": parent, "hyponym": child, "score": 0.9, "evidence": evidence}
+
+
+def test_edges_are_replaced_and_new_classes_become_concepts():
     ctx = _ctx()
+    known = dict(ctx.concept_map)
+
     count = build_persistence.persist_taxonomy_edges(
-        ctx,
-        [
-            {"hypernym": "energy", "hyponym": "battery storage", "score": 0.9, "evidence": {"method": "hearst"}},
-            {"hypernym": "missing", "hyponym": "battery storage", "score": 0.6, "evidence": []},
-        ],
-    )
-
-    assert count == 1
-    assert ctx.session.query_obj.filtered is True
-    assert ctx.session.query_obj.deleted is True
-    assert len(ctx.session.added) == 1
-    assert ctx.session.added[0].evidence == [{"method": "hearst"}]
-    assert ctx.session.commits >= 2
-
-
-def test_persist_edge_candidates_limits_batch_and_converts_uuid_strings():
-    ctx = _ctx()
-    parent_id = uuid.uuid4()
-    child_id = uuid.uuid4()
-    count = build_persistence.persist_edge_candidates(
-        ctx,
-        [
-            {"parent_label": "energy", "child_label": "battery storage", "risk_score": 0.2},
-            {
-                "parent_concept_id": str(parent_id),
-                "child_concept_id": str(child_id),
-                "parent_label": "energy",
-                "child_label": "battery storage",
-                "risk_score": 0.9,
-                "feature_vector": {"semantic_similarity": 0.8},
-                "min_score": 0.55,
-            },
-            {"parent_concept_id": "bad-uuid", "child_label": "voltage", "risk_score": 0.4},
-        ],
+        ctx, [_pair("животное", "кошка", {"method": "lexicon"}), _pair("животное", "собака", [{"method": "hearst"}])]
     )
 
     assert count == 2
-    assert len(ctx.session.added) == 2
-    top = ctx.session.added[0]
-    assert top.parent_concept_id == parent_id
-    assert top.child_concept_id == child_id
-    assert top.feature_vector["min_score"] == 0.55
+    ctx.session.query.assert_called_once_with(TaxonomyEdge)
+    ctx.session.query.return_value.filter.return_value.delete.assert_called_once()
+    (animal,) = [row for row in ctx.session.added if isinstance(row, Concept)]
+    assert (animal.canonical, animal.surface_forms, animal.lang, animal.score) == ("животное", ["животное"], "ru", 0.0)
+    assert animal.collection_id == ctx.collection_id
+    edges = [row for row in ctx.session.added if isinstance(row, TaxonomyEdge)]
+    assert [(e.parent_concept_id, e.child_concept_id) for e in edges] == [(animal.id, known[c].id) for c in ("кошка", "собака")]
+    assert [e.evidence for e in edges] == [[{"method": "lexicon"}], [{"method": "hearst"}]]
+    assert ctx.concept_map["животное"] is animal
+    ctx.session.commit.assert_called_once()
 
 
 def test_finalize_helpers_emit_status_updates(monkeypatch):
     ctx = _ctx()
-    events = []
-    statuses = []
-
+    events, statuses = [], []
     monkeypatch.setattr(build_persistence, "add_job_event", lambda _session, _job_id, level, message: events.append((level, message)))
     monkeypatch.setattr(build_persistence, "update_job_status", lambda _session, _job_id, status, progress=0: statuses.append((status, progress)))
-    monkeypatch.setattr(build_persistence, "update_taxonomy_status", lambda _session, tax_id, status: statuses.append((str(tax_id), status)))
+    monkeypatch.setattr(build_persistence, "update_taxonomy_status", lambda _session, _id, status: statuses.append(status))
 
     build_persistence.finalize_success(ctx, 3)
     build_persistence.finalize_success(ctx, 4, mark_taxonomy_ready=False)
     build_persistence.finalize_empty(ctx, "nothing to build")
     build_persistence.finalize_empty(ctx, "still building", mark_taxonomy_ready=False)
 
-    assert any("Taxonomy build complete: 3 edges" in message for _level, message in events)
-    assert any(message == "nothing to build" for _level, message in events)
-    ready_updates = [item for item in statuses if item == (str(ctx.taxonomy_version_id), "READY")]
-    assert len(ready_updates) == 2
-    assert ("RUNNING", 100) in statuses
+    assert events == [
+        ("INFO", "Taxonomy build complete: 3 edges, method=hybrid"),
+        ("INFO", "Taxonomy build complete: 4 edges, method=hybrid"),
+        ("WARN", "nothing to build"),
+        ("WARN", "still building"),
+    ]
+    assert statuses == ["READY", ("RUNNING", 100), ("RUNNING", 100), "READY", ("RUNNING", 100), ("RUNNING", 100)]

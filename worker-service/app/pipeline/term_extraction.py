@@ -20,6 +20,7 @@ from app.config import config
 from app.db import Concept, ConceptOccurrence, Document, DocumentChunk
 from app.job_helper import add_job_event, is_job_cancelled, update_job_status
 from app.logger import get_logger
+from app.pipeline.lexicon import lemmatizer, load_lexicon
 from app.pipeline.noun_phrases import Phrase, Token, is_name_list, noun_phrases, parse, word_usage
 from app.pipeline.relation_patterns import linked_terms
 from app.pipeline.term_extraction_methods import Key, Term, TermIndex
@@ -73,7 +74,7 @@ def handle_terms(session: Session, msg: dict) -> None:
     parsed = _parse_chunks(session, job_id, chunks_by_lang, fuzz_threshold)
     if parsed is None:
         return
-    index = TermIndex(parsed.tokens, parsed.phrases)
+    index = TermIndex(parsed.tokens, parsed.phrases, parsed.langs, load_lexicon().is_word)
     chunk_docs = [str(chunk.document_id) for chunk in parsed.chunks]
     candidates = eligible_terms(index, chunk_docs, min_freq, min_doc_freq)
     scores = score_terms(candidates, _links(index, candidates, parsed), chunk_docs, method, max_terms)
@@ -134,7 +135,7 @@ def _parse_chunks(
                 if is_job_cancelled(session, job_id):
                     return None
                 update_job_status(session, job_id, "RUNNING", progress=5 + int(65 * done / total))
-        usage = word_usage(tokens, lang, fuzz_threshold)
+        usage = word_usage(tokens, lang, fuzz_threshold, lemmatizer(lang))
         for chunk, parsed in zip(chunks, tokens):
             if not is_name_list(parsed):
                 out.chunks.append(chunk)

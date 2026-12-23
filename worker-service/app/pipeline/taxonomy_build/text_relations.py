@@ -11,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any
 
+from app.pipeline.lexicon import lemmatizer
 from app.pipeline.noun_phrases import Name, noun_phrases, parse, word_usage
 from app.pipeline.relation_patterns import TRIGGER_RE, linked_terms
 from app.pipeline.term_extraction_spacy import load_spacy
@@ -26,7 +27,6 @@ RELIABILITY = {
     "including": 0.65,
     "include": 0.65,
 }
-HEAD_NOUN_CONFIDENCE = 0.9
 MAX_SNIPPET = 400
 _SENTENCE_RE = re.compile(r"\n+|(?<=[.!?])(?<!e\.g\.)(?<!i\.e\.)\s+(?=[^\W\d_a-zа-яёәғқңөұүһі])")
 
@@ -41,7 +41,7 @@ def pattern_pairs(lang_groups: dict[str, list[Any]], concepts: Iterable[Any]) ->
     for lang, chunks in lang_groups.items():
         sentences = [(c, s) for c in chunks for s in _SENTENCE_RE.split(c.text or "") if TRIGGER_RE.search(s)]
         parsed = list(parse((s for _, s in sentences), load_spacy(lang)))
-        usage = word_usage(parsed, lang)
+        usage = word_usage(parsed, lang, dictionary_form=lemmatizer(lang))
         for (chunk, sentence), tokens in zip(sentences, parsed):
             for parent, child, relation in linked_terms(tokens, noun_phrases(tokens, lang, usage), lang, find_term):
                 if parent.lower().endswith(f" {child.lower()}"):
@@ -62,36 +62,42 @@ def pattern_pairs(lang_groups: dict[str, list[Any]], concepts: Iterable[Any]) ->
         doubt = 1.0
         for evidence in by_document.values():
             doubt *= 1 - evidence["confidence"]
+        score = round(1 - doubt, 4)
         best = max(by_document.values(), key=lambda e: e["confidence"])
-        pairs.append(_pair(parent, child, 1 - doubt, best | {"documents": len(by_document)}))
+        evidence = best | {"confidence": score, "documents": len(by_document)}
+        pairs.append({"hypernym": parent, "hyponym": child, "score": score, "evidence": evidence})
     return pairs
 
 
-def head_noun_pairs(concepts: Iterable[Any]) -> list[dict]:
-    """Every term goes under the longest shorter term with the same head."""
+def shorter_names(concepts: Iterable[Any]) -> dict[str, list[str]]:
+    """Every term without its modifiers, the longest name first: "neural language model" -> "language model", "model"."""
     concepts = list(concepts)
-    known = _by_spelling(concepts)
     russian = [c.canonical for c in concepts if (c.lang or "")[:2] == "ru"]
     russian_names = _russian_names(russian) if russian else {}
-    pairs = []
-    for concept in concepts:
-        label = concept.canonical
-        for name in russian_names.get(label, ()) if (concept.lang or "")[:2] == "ru" else _suffixes(label):
-            parent = known.get(name.lower())
-            if parent is not None and parent != label and not (_inside_proper_name(label, name) and parent != name.lower()):
-                pairs.append(_pair(parent, label, HEAD_NOUN_CONFIDENCE, {"method": "lexical_specialization"}))
-                break
-    return pairs
+    return {
+        c.canonical: russian_names.get(c.canonical, []) if (c.lang or "")[:2] == "ru" else _suffixes(c.canonical)
+        for c in concepts
+    }
+
+
+def head_terms(concepts: Iterable[Any], names: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Which of the shorter names are terms themselves."""
+    known = _by_spelling(concepts)
+    heads: dict[str, list[str]] = {}
+    for label, shorter in names.items():
+        found = ((name, known.get(name.lower())) for name in shorter)
+        heads[label] = [
+            term
+            for name, term in found
+            if term is not None and term != label and not (_inside_proper_name(label, name) and term != name.lower())
+        ]
+    return heads
 
 
 def _snippet(sentence: str, start: int, end: int) -> str:
     """The sentence, or its part around the relation if it is a long one."""
     left = max(0, min(start, (start + end - MAX_SNIPPET) // 2)) if len(sentence) > MAX_SNIPPET else 0
     return " ".join(sentence[left : left + MAX_SNIPPET].split())
-
-
-def _pair(parent: str, child: str, score: float, evidence: dict) -> dict:
-    return {"hypernym": parent, "hyponym": child, "score": round(score, 4), "evidence": evidence}
 
 
 def _by_spelling(concepts: Iterable[Any]) -> dict[str, str]:
@@ -115,7 +121,8 @@ def _russian_names(labels: list[str]) -> dict[str, list[str]]:
     for label, tokens in zip(labels, parse(labels, nlp)):
         phrases = noun_phrases(tokens, "ru")
         if phrases and phrases[0].start == 0:
-            names[label] = [name.text for name in phrases[0].names if name.text != label]
+            shorter = [name.text for name in phrases[0].names if name.text != label]
+            names[label] = shorter or label.split()[1:][-1:]  # "Древний Рим" is one name, but its head tells that it is a place
     return names
 
 

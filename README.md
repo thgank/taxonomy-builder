@@ -32,8 +32,8 @@
 
 ```
 Upload docs → IMPORT → NLP → TERMS → BUILD → READY
-              (parse)  (lang) (noun    (Hearst patterns +
-                        detect) phrases) head nouns)
+              (parse)  (lang) (noun    (relations in the texts +
+                        detect) phrases) word senses → one tree)
 ```
 
 ## Быстрый старт
@@ -204,7 +204,6 @@ curl -X POST "http://localhost:8080/api/collections/{COLLECTION_ID}/jobs" \
       "method_taxonomy": "hybrid",
       "max_terms": 200,
       "min_freq": 2,
-      "similarity_threshold": 0.55,
       "chunk_size": 1000
     }
   }'
@@ -361,24 +360,30 @@ curl -X DELETE "http://localhost:8080/api/taxonomies/{TAX_ID}/edges/{EDGE_ID}" \
 
 ### Построение иерархии
 
+Результат: одно дерево с одним корнем, у каждого термина один родитель.
+
+1. **Связи из текста**: "X such as Y", «X, такие как Y», «Y сияқты X» и др. У каждой хранится предложение-источник.
+2. **Главное слово термина**: `neural network` это вид `network`.
+3. **Значение термина**. Словарь (85 тысяч значений: WordNet с русскими и казахскими названиями) говорит, что слово
+   может значить и к каким классам относится. Значение выбирает модель предложений: она сравнивает фразы вокруг термина
+   с определениями. Учитываются также частота значения и термины, которые встречаются рядом.
+4. **Дерево**. Промежуточный класс из словаря добавляется, если тексты его называют и он объединяет несколько терминов;
+   лучший набор классов находится точным расчётом. Термин, которого нет в словаре, идёт за главным словом или за связью
+   из текста.
+5. Термины, для которых класс не нашёлся, в дерево не попадают. Они перечислены в событиях задачи.
+
 | Метод | Описание |
 |-------|----------|
-| **hearst** | Связи, прямо названные в тексте: "X such as Y", «X, такие как Y», «Y сияқты X» и др. У каждой связи хранится предложение-источник |
-| **embedding** | Sentence embeddings + HDBSCAN кластеризация + главное слово термина |
-| **hybrid** (default) | Шаблоны + главное слово термина: `neural network` это вид `network` |
+| **hybrid** (default), **embedding** | Всё описанное выше, два имени одного метода |
+| **hearst** | Только связи, прямо названные в тексте: несколько небольших деревьев |
 
-`hybrid` не использует эмбеддинги: близость терминов не означает связь «вид - род», и рядом со связями из текста
-кластеризация добавляла почти только ошибки.
+По желанию языковая модель перечитывает наименее надёжные рёбра (`LLM_EDGE_JUDGE_ENABLED`): ребёнок отклонённого ребра
+поднимается на класс выше. Каждая сборка сохраняется как новая `taxonomy_version`.
 
-### Пост-обработка
+Модель предложений (`EMBEDDING_MODEL_NAME`, по умолчанию `intfloat/multilingual-e5-small`) скачивается при первой сборке,
+около 470 МБ. Без неё сборка не остановится, но ошибок будет больше: в событиях задачи появится предупреждение.
 
-- Удаление циклов (DFS cycle detection + разрыв слабейших рёбер)
-- Удаление лишних рёбер: `animal → cat` не нужно рядом с `animal → mammal → cat`
-- Ограничение глубины (`max_depth`, default=6)
-- По желанию: стадии, которые достраивают связность по сходству терминов (`ORPHAN_LINKING_ENABLED`,
-  `COMPONENT_BRIDGING_ENABLED`, `ANCHOR_BRIDGING_ENABLED`, `CONNECTIVITY_REPAIR_ENABLED`,
-  `ORIENTATION_SANITY_ENABLED`). По умолчанию выключены: такие рёбра улучшают метрики связности, но не подтверждены текстом
-- Версионирование: каждая сборка = новая `taxonomy_version`
+Как метод проверялся и где он ошибается: [docs/taxonomy-lexical-tree-20261222.md](docs/taxonomy-lexical-tree-20261222.md).
 
 ## Конфигурация
 
@@ -390,7 +395,7 @@ curl -X DELETE "http://localhost:8080/api/taxonomies/{TAX_ID}/edges/{EDGE_ID}" \
 | `method_taxonomy` | string | `hybrid` | `hearst` / `embedding` / `hybrid` |
 | `max_terms` | int | `500` | Максимальное число терминов |
 | `min_freq` | int | `2` | Минимальная частота термина |
-| `similarity_threshold` | float | `0.55` | Порог cosine similarity для метода `embedding` |
+| `similarity_threshold` | float | `0.55` | Больше ни на что не влияет, принимается ради старых клиентов |
 | `fuzz_threshold` | int | `85` | Насколько должны совпасть две формы слова, чтобы считаться одним словом. Только для текста без модели spaCy, кроме казахского |
 | `chunk_size` | int | `1000` | Размер чанка в символах |
 | `max_depth` | int | `6` | Максимальная глубина дерева |
@@ -439,11 +444,13 @@ taxonomy/
     │       ├── noun_phrases.py      # Noun phrases of a sentence
     │       ├── relation_patterns.py # Hearst patterns (en, ru, kk)
     │       ├── term_extraction.py   # Terms stage
+    │       ├── lexicon.py           # Noun senses and their classes (resources/lexicon.tsv.gz)
+    │       ├── word_senses.py       # Which sense a term has in these texts
     │       ├── taxonomy_builder.py  # Build stage
-    │       └── taxonomy_build/      # Relation sources, optional stages, storage
+    │       └── taxonomy_build/      # Relations in the texts, the tree, storage
     └── tests/
         ├── test_ingestion.py
-        ├── test_relation_patterns.py
+        ├── test_lexical_tree.py
         └── test_pipeline_end_to_end.py
 ```
 
@@ -466,13 +473,17 @@ pytest tests/ -v
 
 ## Языковая поддержка
 
-| Язык | NLP (spaCy) | Hearst Patterns | Embedding |
-|------|-------------|-----------------|-----------|
-| English | ✅ `en_core_web_sm` | ✅ | ✅ (multilingual) |
-| Русский | ✅ `ru_core_news_sm` | ✅ | ✅ (multilingual) |
-| Қазақ | ⚠️ модели нет: стоп-слова и окончания | ⚠️ ограниченно | ✅ (multilingual) |
+| Язык | NLP (spaCy) | Связи в тексте | Слов в словаре |
+|------|-------------|----------------|----------------|
+| English | ✅ `en_core_web_sm` | ✅ | 123 тыс. |
+| Русский | ✅ `ru_core_news_sm` | ✅ | 28 тыс. |
+| Қазақ | ⚠️ модели нет: стоп-слова и окончания | ⚠️ ограниченно | 12 тыс., плюс заимствования из русского |
 
 ## Лицензия
 
 Проект разработан в рамках диссертационного исследования.
+
+Словарь `worker-service/app/resources/lexicon.tsv.gz` собран из открытых источников (Open English WordNet, WordNet,
+Open Multilingual Wordnet, Wiktionary) и распространяется по лицензии CC BY-SA 4.0:
+[источники и условия](worker-service/app/resources/README.md).
 # taxonomy-builder

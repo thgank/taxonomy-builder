@@ -29,7 +29,7 @@ def pick_occurrences(
         snippet = sentence_around(chunk.text, start, end)
         out.append(
             {
-                "chunk_id": str(chunk.id),
+                "chunk_id": chunk.id,
                 "snippet": snippet,
                 "start_offset": start,
                 "end_offset": end,
